@@ -1,0 +1,29 @@
+1. Prototype robot (two types) - we will have the 2 user manuals of the two robots along with the interface they provide & API
+2. To communicate with robots there are APIs, on the manual there are all the instructions needed (Python)
+3. The robots are already able to navigate (there are some bugs and tests that need to be done) but the everything is alr implemented at the robots so we don't need to program anything at the robots
+4. We give as input the sequence of the building and the robots are programmed to follow that
+5. From the API there are some states that we can request (positions, state of charge -> output of the planner) - we can decide the frequency
+6. This we can see from the state, and the algorithms
+7. By the API  (two of the robots have a SIM card, but we will have to check how to implement it)
+8. The robots goes by itself, and we can see if we can read the charging state (possible) - it docks itself, but most probably it should undocks
+9. There is no simulator on Gazebo or whatever (I think we can do simulations based on API)
+10. Yes there is a planning algorithm in Python, it is completed by a PHD student and it's not our task, we will only obtain the info.
+11. separate
+12. not our concern
+13. not our concern (planning algorithm - usually coordinates in constants (x,y), not yet clarified) - based on an API you can request the exact location of the robot, but no via WebSocker - this will be clarified once everything will be provided
+14. there will be a time that we fix, if the customer presses OK it moves, otherwise it will stay based on fixed period
+15. not needed
+16. will be decided later
+17. No - doesnt exist | the data will be fixed for the moment (maybe just some constant - we can decide implementation in the future)
+18. No - we skip 
+19. Skipped
+20. more details later, technical static characteristics and maybe some real time data that we can put later
+21. username (email) and password but later we can implement unige email for this purpose (not unige credentials but an email that can send confirmation codes, dedicated mail etc)
+22. its in the database, not our concern
+23. at the moment this is not real, we will imagine that courier will put data manually
+24. Only 1 type of ADMIN role (there can be multiple ADMINS with that role)
+25. in web (some sort of inbox) - and maybe email 
+26. working demo with real robots but serving as a baseline for the future
+27. the code website and stuff, and the user manual
+28. already answered
+29. servers, firstly we will start locally and free servers and later we can see if we can use real servers 

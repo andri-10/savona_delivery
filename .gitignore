@@ -1,0 +1,27 @@
+# secrets
+.env
+*.env
+!.env.example
+
+# proprietary manuals and source PDFs (keep local only)
+docs/source/*.pdf
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# node
+node_modules/
+dist/
+.vite/
+coverage/
+
+# misc
+.DS_Store
+*.log

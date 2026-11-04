@@ -1,0 +1,22 @@
+# Decisions (already made — do not re-open without asking the humans)
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | **Modular monolith**: one FastAPI backend with modules (identity, logistics, parcels, customers, fleet, energy, planning, notifications) plus one worker process. | 2 people, 8 weeks; microservices would cost too much. |
+| D2 | **Python 3.12 + FastAPI + Pydantic v2 + SQLAlchemy 2 (async, asyncpg) + Alembic + PostgreSQL 16**. Dependencies managed with **uv**. | Planner team and robot examples are Python; FastAPI generates OpenAPI for the frontend. |
+| D3 | **No Redis, no message broker.** Domain events go to an `outbox_events` table in the same transaction as the state change; the worker dispatches them. Cross-process live updates use **Postgres LISTEN/NOTIFY**. | One less moving part. |
+| D4 | **Hexagonal adapters** for everything external: `RobotGateway`, `PlannerClient`, `EnergyProvider`, `Notifier`. Chosen by env: `ROBOT_MODE=fake\|lan\|cloud`, `PLANNER_MODE=reference\|http`, `NOTIFY_EMAIL=off\|smtp`. | Work without hardware; swap in real systems later. |
+| D5 | **Fake robot server** (`fake-robot/`) implements the same REST API and JSON as the real robot (port 18080 per robot instance), with time acceleration and failure injection. | No simulator exists (Q9). |
+| D6 | **Reference planner** inside the backend (`adapters/planner/reference.py`) implements the paper's steps in simplified form (greedy clustering, exact TSP by permutation for ≤ 3 stops). The real planner is called over HTTP with the contract in the outline §6.3. | Not blocked by the PhD student. |
+| D7 | **One planning run at a time** (serialized orchestrator). Triggers that arrive during a run are coalesced into one follow-up run (debounce ~2 s). Every run is stored as `PlanningRun` (request, response, duration, KPIs, error). | Matches the event-triggered design; makes AD-5 easy. |
+| D8 | **The backend validates every planned mission before dispatch.** Robot idle and online; ≤ 3 delivery stops (TR3) / shelf limits; locked parcels only on TR4; one locked stop per TR4 mission; last destination = depot/return. Invalid plans are rejected and logged, never sent. | Robot safety and correctness. |
+| D9 | **Live updates to browsers via SSE** (`/customer/stream`, `/admin/stream`). Polling fallback is fine. No WebSocket to the browser. | Simple, works through proxies, one-way is enough. |
+| D10 | **Auth**: email + password (argon2), email verification code, JWT access token (15 min) + rotating refresh token (7 days, stored hashed). Roles: `customer`, `courier`, `admin` (one admin role). | Q21, Q24; mobile-ready. |
+| D11 | **Telemetry**: per robot, rosbridge subscription when `ROBOT_MODE=lan` and reachable; otherwise poll `GET /status` every 2–5 s (cloud mode = polling only). The worker turns changes into domain events. | Q5 + manual. |
+| D12 | **Robot side effects only through `execute_mission`, `stop_mission`, `say`.** No publishing on rosbridge. Tactile cloud destinations are read-only. | Manual safety warnings. |
+| D13 | **Access code** (TR4): random 6 digits per locked mission stop. Stored hashed, plus encrypted (Fernet key from env) so the owner can see it. Visible only to the parcel owner and only after `MissionStarted`; expires when the mission finishes. | CU-4, EV-2. |
+| D14 | **Frontend**: React + TypeScript + Vite, React Router, TanStack Query, Tailwind + shadcn/ui, react-hook-form + zod, Leaflet (CRS.Simple, robot map frame in meters), ECharts. API client generated from OpenAPI (`openapi-typescript` + `openapi-fetch`). pnpm. | Typed contract between the two developers. |
+| D15 | **API conventions**: prefix `/api/v1`; UTC ISO-8601; errors `{ "code", "message", "details" }`; pagination `?page=&size=` → `{ items, total, page, size }`; `Idempotency-Key` header on courier POSTs; snake_case JSON. | Consistency for web and future mobile. |
+| D16 | **Docker Compose** for local: `db` (postgres:16), `mailpit`, `backend`, `worker`, `fake-robot` (3 instances), `frontend`. Deploy later to a free host. | Q29. |
+| D17 | **Time**: inject a `Clock` service in the backend (no direct `datetime.now()` in domain code), so tests can freeze time. | Testable time windows and KPIs. |
+| D18 | **Parcel failure flow**: parcel not collected (timeout) → it comes back with the robot → `FAILED` → automatically back to `AT_DEPOT` and re-planned. A configurable retry limit (default 2) after which an admin must act. | Q14. |
