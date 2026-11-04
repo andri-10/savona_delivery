@@ -37,7 +37,7 @@ ok()   { printf '%s  ✓ %s%s\n' "$c_green" "$*" "$c_off"; }
 warn() { printf '%s  ! %s%s\n' "$c_yellow" "$*" "$c_off"; }
 die()  { printf '%s  ✗ %s%s\n' "$c_red" "$*" "$c_off" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
-on_err() { die "Failed at line $1 (see $LOG_FILE)"; }
+on_err() { trap - ERR; die "Failed at line $1 (see $LOG_FILE)"; }
 trap 'on_err $LINENO' ERR
 # nvm is not safe under errexit/nounset/ERR traps: relax them while it runs
 relax()  { trap - ERR; set +eu; }
