@@ -1,0 +1,191 @@
+from datetime import datetime
+from enum import StrEnum
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class RobotModel(StrEnum):
+    TR3 = "TR3"
+    TR4 = "TR4"
+
+
+class RobotState(StrEnum):
+    OFFLINE = "OFFLINE"
+    IDLE = "IDLE"
+    DELIVERING = "DELIVERING"
+    RETURNING = "RETURNING"
+    GOING_TO_CHARGE = "GOING_TO_CHARGE"
+    CHARGING = "CHARGING"
+    ERROR = "ERROR"
+
+
+class MissionState(StrEnum):
+    PLANNED = "PLANNED"
+    DISPATCHED = "DISPATCHED"
+    IN_PROGRESS = "IN_PROGRESS"
+    COMPLETED = "COMPLETED"
+    ABORTED = "ABORTED"
+
+
+class MissionType(StrEnum):
+    delivery = "delivery"
+    parking = "parking"
+
+
+class Shelf(StrEnum):
+    top = "top"
+    middle = "middle"
+    bottom = "bottom"
+    locked = "locked"
+
+
+class StopOutcome(StrEnum):
+    """How the robot left a stop. Told apart heuristically until blocker B8 is resolved."""
+
+    PENDING = "PENDING"
+    CONFIRMED = "CONFIRMED"
+    TIMED_OUT = "TIMED_OUT"
+
+
+class DestinationKind(StrEnum):
+    delivery = "delivery"
+    parking = "parking"
+    charging = "charging"
+
+
+class RobotHealthOut(BaseModel):
+    """Flags from the robot's `GET /status`; any false or a non-empty message means ERROR."""
+
+    localization_ok: bool
+    navigation_ok: bool
+    configuration_ok: bool
+    network_ok: bool
+    cameras_ok: bool
+    cloud_ok: bool
+    error_message: str
+
+
+class PointOut(BaseModel):
+    name: str
+    x: float = Field(description="Meters, robot map frame")
+    y: float
+    yaw: float = Field(description="Radians")
+
+
+class RobotOut(BaseModel):
+    id: UUID
+    name: str
+    model: RobotModel
+    state: RobotState
+    battery_pct: float | None
+    speed_mps: float | None = Field(description="Current speed (rosbridge odom, else estimated)")
+    x: float | None
+    y: float | None
+    yaw: float | None
+    open_shelves: int
+    locked_compartments: int
+    current_mission_id: UUID | None
+    last_seen_at: datetime | None
+
+
+class MissionOut(BaseModel):
+    id: UUID
+    robot_id: UUID
+    robot_name: str
+    planning_run_id: UUID | None
+    type: MissionType
+    state: MissionState
+    stop_count: int = Field(description="Delivery stops, without the return point")
+    parcel_count: int
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class RobotDetailOut(RobotOut):
+    health: RobotHealthOut | None
+    max_speed_mps: float
+    battery_capacity_wh: float
+    charging: bool
+    wait_remaining_s: float | None = Field(description="Countdown while waiting at a stop")
+    current_mission: MissionOut | None
+    route: list[PointOut] = Field(description="Destinations of the current mission, in order")
+
+
+class RobotSampleOut(BaseModel):
+    ts: datetime
+    x: float | None
+    y: float | None
+    yaw: float | None
+    battery_pct: float | None
+    speed_mps: float | None
+    state: RobotState
+
+
+class TelemetryOut(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    robot_id: UUID
+    from_: datetime = Field(alias="from")
+    to: datetime
+    samples: list[RobotSampleOut] = Field(description="Downsampled (about one per 10 s)")
+
+
+class SayIn(BaseModel):
+    message: str = Field(min_length=1, max_length=200)
+
+
+class RobotActionOut(BaseModel):
+    robot_id: UUID
+    action: Literal["stop", "charge", "say"]
+    accepted_at: datetime
+
+
+class MissionStopOut(BaseModel):
+    seq: int = Field(description="1-based; the return point is last")
+    destination_id: UUID
+    destination_name: str
+    building_name: str | None
+    is_return: bool
+    shelf: Shelf | None = Field(description="Null for the return point and parking missions")
+    parcel_ids: list[UUID]
+    arrived_at: datetime | None
+    left_at: datetime | None
+    outcome: StopOutcome | None = Field(description="Null for the return point")
+
+
+class MissionDetailOut(MissionOut):
+    stops: list[MissionStopOut]
+    aborted_reason: str | None
+
+
+class DestinationOut(BaseModel):
+    id: UUID
+    name: str
+    x: float
+    y: float
+    yaw: float
+    kind: DestinationKind
+    building_id: UUID | None
+    building_name: str | None
+    synced_at: datetime | None = Field(description="Last pull from the Tactile cloud")
+
+
+class DestinationSyncOut(BaseModel):
+    created: int
+    updated: int
+    unchanged: int
+    synced_at: datetime
+
+
+class MapConfigOut(BaseModel):
+    """Calibration for Leaflet CRS.Simple: robot meters → image pixels."""
+
+    image_url: str | None
+    width_px: int
+    height_px: int
+    scale_px_per_m: float
+    origin_px: tuple[float, float] = Field(description="Pixel of the map-frame origin (0, 0)")
+    rotation_deg: float

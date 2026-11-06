@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 from app import __version__
+from app.core.api import PUBLIC
 from app.core.clock import clock
 from app.core.config import get_settings
 from app.core.db import SessionDep
@@ -27,7 +28,13 @@ class HealthOut(BaseModel):
     time: datetime
 
 
-@router.get("/health", response_model=HealthOut, responses={503: {"model": HealthOut}})
+@router.get(
+    "/health",
+    response_model=HealthOut,
+    responses={503: {"model": HealthOut}},
+    dependencies=PUBLIC,
+    summary="Liveness and database check",
+)
 async def health(session: SessionDep, response: Response) -> HealthOut:
     try:
         await session.execute(text("SELECT 1"))

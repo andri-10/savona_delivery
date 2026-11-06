@@ -20,12 +20,43 @@ class ErrorOut(BaseModel):
 
 
 class AppError(Exception):
-    def __init__(self, code: str, message: str, status: int = 400, details: Any = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        status: int = 400,
+        details: Any = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
         self.details = details
+        self.headers = headers
+
+
+def not_implemented(phase: str) -> AppError:
+    """Contract stub: the route exists with its final shape; the body arrives in `phase`."""
+    return AppError(
+        "not_implemented", f"Not implemented yet (planned for phase {phase})", 501, {"phase": phase}
+    )
+
+
+_ERROR_DESCRIPTIONS = {
+    400: "Bad request",
+    401: "Missing, invalid or expired credentials",
+    403: "Authenticated, but this role may not use the endpoint",
+    404: "Not found (also returned for objects that belong to someone else)",
+    409: "Conflicts with the current state of the resource",
+    429: "Too many attempts; retry later",
+    502: "Upstream service (Tactile cloud, planner) unavailable",
+}
+
+
+def error_responses(*codes: int) -> dict[int | str, dict[str, Any]]:
+    """OpenAPI `responses=` entries in the `{code, message, details}` format."""
+    return {c: {"model": ErrorOut, "description": _ERROR_DESCRIPTIONS[c]} for c in codes}
 
 
 def _error_response(status: int, code: str, message: str, details: Any = None) -> JSONResponse:
@@ -46,7 +77,10 @@ _HTTP_CODES = {
 
 async def _app_error_handler(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, AppError)
-    return _error_response(exc.status, exc.code, exc.message, exc.details)
+    response = _error_response(exc.status, exc.code, exc.message, exc.details)
+    if exc.headers:
+        response.headers.update(exc.headers)
+    return response
 
 
 async def _validation_error_handler(_: Request, exc: Exception) -> JSONResponse:

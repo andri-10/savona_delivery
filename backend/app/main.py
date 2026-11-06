@@ -11,6 +11,14 @@ from app.core.config import get_settings
 from app.core.db import dispose_engine
 from app.core.errors import ErrorOut, install_error_handlers
 from app.core.logging import configure_logging
+from app.modules.customers import router as customers
+from app.modules.energy import router as energy
+from app.modules.fleet import router as fleet
+from app.modules.identity import router as identity
+from app.modules.logistics import router as logistics
+from app.modules.notifications import router as notifications
+from app.modules.parcels import router as parcels
+from app.modules.planning import router as planning
 
 API_PREFIX = "/api/v1"
 
@@ -24,6 +32,18 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 def build_api_router() -> APIRouter:
     api = APIRouter(prefix=API_PREFIX)
     api.include_router(health.router)
+    for module in (
+        identity,
+        customers,
+        logistics,
+        parcels,
+        fleet,
+        energy,
+        planning,
+        notifications,
+    ):
+        for router in module.routers:
+            api.include_router(router)
     return api
 
 
@@ -42,7 +62,11 @@ def create_app() -> FastAPI:
         redoc_url=None,
         generate_unique_id_function=_operation_id,
         # Every error uses {code, message, details}; document it so the generated client knows.
-        responses={422: {"model": ErrorOut}, "4XX": {"model": ErrorOut}},
+        responses={
+            422: {"model": ErrorOut, "description": "Validation error"},
+            "4XX": {"model": ErrorOut, "description": "Client error"},
+            "5XX": {"model": ErrorOut, "description": "Server error"},
+        },
     )
     app.add_middleware(
         CORSMiddleware,
