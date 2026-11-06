@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.routing import APIRoute
 
 from app import __version__
 from app.core import health
@@ -26,6 +27,11 @@ def build_api_router() -> APIRouter:
     return api
 
 
+def _operation_id(route: APIRoute) -> str:
+    # Short, stable operation ids (e.g. "system_health") for the generated TypeScript client.
+    return f"{route.tags[0]}_{route.name}" if route.tags else route.name
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings)
@@ -34,6 +40,7 @@ def create_app() -> FastAPI:
         version=__version__,
         lifespan=lifespan,
         redoc_url=None,
+        generate_unique_id_function=_operation_id,
         # Every error uses {code, message, details}; document it so the generated client knows.
         responses={422: {"model": ErrorOut}, "4XX": {"model": ErrorOut}},
     )

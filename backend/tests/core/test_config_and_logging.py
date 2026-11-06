@@ -26,7 +26,9 @@ def test_access_code_field_is_unset_by_default() -> None:
 
 
 def test_blank_access_code_field_counts_as_unset() -> None:
-    assert Settings(_env_file=None, tactile_access_code_field="  ").tactile_access_code_field is None
+    settings = Settings(_env_file=None, tactile_access_code_field="  ")
+
+    assert settings.tactile_access_code_field is None
 
 
 def test_log_filter_redacts_secret_values() -> None:
