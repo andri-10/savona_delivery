@@ -25,11 +25,21 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done (tests green) · `[!]` blo
 **For P1/P2 implementers (from the reviews):** stream tokens are a separate token type with ~60 s TTL (add `STREAM_TOKEN_SECONDS`), streams close after ≤ 15 min and on logout; `PlanningRunOut.error` and robot `error_message` must be sanitized (no URLs/IPs); destinations sync marks vanished rows stale, never deletes rows used by active missions; customer SSE positions only for robots carrying the caller's parcels.
 
 ## Phase 1 — Identity (D10)
-- [ ] User, EmailCode, RefreshToken models + migration
-- [ ] register / verify-email / login / refresh / logout / password reset / `GET /me`
-- [ ] `require_role` dependency, login rate limit, Notifier email adapter (Mailpit)
-- [ ] Admin bootstrap command (`python -m app.cli create-admin`)
+- [x] User, EmailCode, RefreshToken, AuthEvent models + migration; minimal Building/Customer (customers) and Courier (logistics) profiles owned by their modules.
+- [x] register / verify-email / login / refresh / logout / password reset + confirm / `GET`·`PATCH /me` / stream-token: argon2, JWT access 15 min (time checked against `Clock`), rotating refresh cookie (httpOnly, SameSite=Lax, path `/api/v1/auth`) with family revocation on reuse (10 s grace for concurrent tabs), 6-digit codes HMAC-hashed, 5 tries, replaced by newer codes. `GET /buildings` implemented (needed by sign-up).
+- [x] Real `require_role` / stream guards (user reloaded per request: role changes and deletions apply at once), login throttling per email (5/15 min) and IP (20/15 min) with `Retry-After`, reset throttling (3/15 min per email), Notifier: SMTP (Mailpit) + log adapter, emails sent after commit.
+- [x] Admin bootstrap: `uv run python -m app.cli create-admin --email … [--password-stdin]` (also `docker compose exec backend python -m app.cli …`).
+- [x] Public `/health` reduced to `status, database, version, time`; deployment details in admin-only `GET /admin/system`.
 - [ ] Frontend: login, register (customer/courier), verify, reset, role-based layouts and guards
+
+**P1 backend notes for the frontend developer (2026-11-06):**
+- **Contract changes** (re-exported, `src/api/schema.d.ts` regenerated): `HealthOut` lost `environment`, `robot_mode`, `planner_mode`; new `GET /api/v1/admin/system` → `SystemInfoOut`. **Needed in frontend/ (not touched by the backend track):** `features/auth/landing/LandingPage.tsx` (drop the "Robots" row), `test/mocks/auth.ts` health handler (drop the 3 fields), and an MSW handler for `GET /api/v1/admin/system` (`handlers.test.ts` fails until then). Until then `pnpm typecheck`/`pnpm build` fail, so the frontend Docker image does not build. No auth request/response shape changed.
+- Error codes: `email_taken` 409, `unknown_building` 422, `invalid_code` 400 (wrong/expired/replaced/5 tries), `invalid_credentials` 401, `email_not_verified` 403, `too_many_attempts` 429 + `Retry-After`, `invalid_refresh_token` / `refresh_token_reused` 401 (cookie cleared), `field_not_allowed` 422 (`details.fields`), `forbidden` 403, `unauthorized` 401.
+- There is no "resend verification code" endpoint: a user without a code uses **Forgot password** — the reset confirmation also verifies the email (prevents pre-registration takeover).
+- Verify-email is idempotent for an already verified account (204). Login emails are case-insensitive.
+- Customer sign-up needs a building; a fresh database has none until the admin buildings CRUD (P2). Tests use factories.
+
+**P1 backend verification (2026-11-06):** backend ruff/format/mypy clean, 142 pytest passed, `alembic upgrade/downgrade/upgrade` + `alembic check` clean, `export_openapi --check` OK. Docker: stack (minus frontend, see above) up and healthy; scripted smoke against :8000 + Mailpit passed 19/19 (register → code from Mailpit → verify → login → `/me` → refresh → role 403s → logout → reset via Mailpit → CLI admin → `/admin/system`); no tokens/codes in container logs.
 
 ## Phase 2 — Customers, logistics, parcels, events
 - [ ] Building, Customer (building), TimeWindow (≤ 2/day, ≥ 2 h) + endpoints
@@ -81,9 +91,11 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done (tests green) · `[!]` blo
 ## Problems / notes
 - **docker compose `.env` quirk (fixed 2026-11-06):** compose reads `KEY=   # comment` as the value `"# comment"`. `.env.example` now keeps comments for blank values on their own line, and Settings treats `#…` values as unset. Existing `.env` files still have the old `TACTILE_ACCESS_CODE_FIELD=   # blocker B1…` line: harmless now, but worth moving the comment.
 - **Tests checked zero routes (fixed 2026-11-06):** in FastAPI 0.16x `app.routes` holds lazily included routers, so the P0 route-guard test iterated no `APIRoute`s and passed vacuously. Tests now flatten with `fastapi.routing.iter_route_contexts`, assert the route count equals the OpenAPI operation count, and have a negative test.
+- **Login throttling behind nginx:** compose sets `FORWARDED_ALLOW_IPS=*` so uvicorn uses nginx's `X-Forwarded-For`. Port 8000 is also published in dev, where a client can spoof that header and dodge the per-IP limit (the per-email limit still applies). In production expose only nginx. Per-email throttling lets someone lock an account out for 15 min by failing 5 times (accepted trade-off).
+- **For P2 (from the contract amendment):** when a customer registers (or verifies) with an email that has unmatched parcels, link them — hook into `identity.service.register`/`verify_email` via a domain event once the outbox exists.
 - **Session environment (2026-11-06, P0.5):** this session ran in a sandbox (VS Code Flatpak) without `docker`; pnpm resolved a different store than `node_modules` was installed with (`pnpm add ... --store-dir ~/.local/share/pnpm/store` worked). Re-run the docker checks on the host.
 - **Open from the P0 safety review (decide later):**
   - (P3/P5) compose takes `ROBOT_MODE` from `.env`, so a `.env` left on `lan` after a field test would make `docker compose up` talk to real robots. Not pinned to `fake` because the definition of done requires switching modes with `.env` only. Proposal for P5: a separate `docker-compose.real.yml`, and robots config pointing at `fake-robot-N:18080` by default.
   - (P3/P4) the log redaction only knows env secrets; add `register_secret()` for DB-stored robot tokens; never log TR4 access codes.
-  - (P1) `/api/v1/health` is public and shows `environment`/`robot_mode`/`planner_mode`; move those to an admin endpoint once auth exists (also flagged by the P0.5 verifier).
+  - ~~(P1) `/api/v1/health` is public and shows `environment`/`robot_mode`/`planner_mode`~~ done in P1: `GET /admin/system`.
   - (P3) backend status parser must accept an empty/unknown `last_mission_type` (the fake returns `""` when idle; the real idle value is unknown, B8).
