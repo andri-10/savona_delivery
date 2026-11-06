@@ -58,6 +58,7 @@ class TokenClaims:
     user_id: UUID
     role: str
     type: TokenType
+    issued_at: datetime
     expires_at: datetime
 
 
@@ -104,6 +105,7 @@ def decode_token(token: str, expected_type: TokenType) -> TokenClaims | None:
         user_id=user_id,
         role=payload["role"],
         type=expected_type,
+        issued_at=datetime.fromtimestamp(payload["iat"], tz=clock.now().tzinfo),
         expires_at=datetime.fromtimestamp(payload["exp"], tz=clock.now().tzinfo),
     )
 

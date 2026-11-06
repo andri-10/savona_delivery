@@ -115,3 +115,19 @@ async def test_confirm_with_wrong_code_is_rejected(
 
     assert res.status_code == 400
     await login(client, email, PASSWORD)
+
+
+async def test_reset_also_kills_access_tokens_issued_before_it(
+    client: AsyncClient, db_session: AsyncSession, mail: RecordingNotifier
+) -> None:
+    user = await make_user(db_session)
+    email = user.email
+    old_token = await login(client, email)
+    await client.post(RESET, json={"email": email})
+    await client.post(
+        CONFIRM, json={"email": email, "code": mail.last_code(email), "new_password": NEW_PASSWORD}
+    )
+
+    old = await client.get("/api/v1/me", headers={"Authorization": f"Bearer {old_token}"})
+
+    assert old.status_code == 401

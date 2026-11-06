@@ -201,3 +201,15 @@ async def test_expired_stream_token_is_rejected(
     res = await client.get("/api/v1/admin/stream", params={"token": stream_token})
 
     assert res.status_code == 401
+
+
+async def test_valid_stream_token_reaches_the_stream_stub_cleanly(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    user = await make_user(db_session, Role.admin)
+    token = create_token(user.id, "admin", "stream", timedelta(seconds=60))
+
+    res = await client.get("/api/v1/admin/stream", params={"token": token})
+
+    assert res.status_code == 501
+    assert res.json()["code"] == "not_implemented"

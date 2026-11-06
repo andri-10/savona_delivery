@@ -51,8 +51,14 @@ async def mark_notification_read(notification_id: UUID) -> None:
     raise not_implemented("2")
 
 
+async def _streams_not_built_yet() -> None:
+    # Raised here, not in the generator: errors inside an SSE generator surface as 500s.
+    raise not_implemented("2")
+
+
 @customer_stream_router.get(
     "/stream",
+    dependencies=[Depends(_streams_not_built_yet)],
     response_class=EventSourceResponse,
     name="stream",
     summary="SSE: own parcel updates, assigned robot positions, new notifications",
@@ -62,19 +68,20 @@ async def mark_notification_read(notification_id: UUID) -> None:
     openapi_extra=reqs("EV-2", "CU-1", "CU-2", "CU-3"),
 )
 async def stream_customer() -> AsyncIterator[CustomerStreamEvent]:
-    raise not_implemented("2")
+    return
     yield  # pragma: no cover
 
 
 @admin_stream_router.get(
     "/stream",
+    dependencies=[Depends(_streams_not_built_yet)],
     response_class=EventSourceResponse,
     name="stream",
     summary="SSE: parcels, robots, missions, planning runs and alerts",
     openapi_extra=reqs("AD-1", "AD-4", "AD-5"),
 )
 async def stream_admin() -> AsyncIterator[AdminStreamEvent]:
-    raise not_implemented("2")
+    return
     yield  # pragma: no cover
 
 

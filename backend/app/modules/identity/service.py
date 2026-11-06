@@ -1,6 +1,7 @@
 """Identity rules (D10): registration with email verification, login with throttling,
 rotating refresh tokens with reuse detection, password reset, profile."""
 
+import hmac
 import math
 import uuid
 from dataclasses import dataclass
@@ -100,7 +101,9 @@ async def _consume_code(session: AsyncSession, user: User, purpose: CodePurpose,
         or row.attempts >= settings.code_max_attempts
     ):
         raise _invalid_code()
-    if row.code_hash != security.hash_email_code(user.id, purpose.value, code):
+    if not hmac.compare_digest(
+        row.code_hash, security.hash_email_code(user.id, purpose.value, code)
+    ):
         row.attempts += 1
         await session.commit()
         raise _invalid_code()
@@ -312,6 +315,8 @@ async def confirm_password_reset(
     now = clock.now()
     user.password_hash = security.hash_password(new_password)
     user.email_verified = True
+    # JWT `iat` has 1 s resolution: tokens from the same second as the reset die too.
+    user.tokens_valid_after = now.replace(microsecond=0) + timedelta(seconds=1)
     await repo.burn_open_codes(session, user.id, CodePurpose.verify, now)
     await repo.revoke_all_for_user(session, user.id, now)
     await repo.clear_events(session, AuthEventKind.login_failed, email)

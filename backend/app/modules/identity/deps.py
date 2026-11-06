@@ -51,7 +51,9 @@ async def _authenticate(
         raise _unauthorized("Invalid or expired token")
     # Reload the user: deleted accounts and role changes take effect immediately.
     user = await repo.get_user(session, claims.user_id)
-    if user is None:
+    if user is None or (
+        user.tokens_valid_after is not None and claims.issued_at < user.tokens_valid_after
+    ):
         raise _unauthorized("Invalid or expired token")
     if user.role not in roles:
         raise AppError("forbidden", "Your role may not use this endpoint", 403)

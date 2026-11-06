@@ -34,6 +34,8 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     role: Mapped[Role] = mapped_column(_enum(Role, "user_role"))
     email_verified: Mapped[bool] = mapped_column(default=False)
     notify_email: Mapped[bool] = mapped_column(default=False)
+    # Access tokens issued before this instant are rejected (set by a password reset).
+    tokens_valid_after: Mapped[datetime | None]
 
 
 class EmailCode(UUIDPrimaryKeyMixin, Base):
