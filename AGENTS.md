@@ -27,18 +27,19 @@ docker-compose.yml
 | Install everything | `./scripts/setup_zorin.sh` (once per machine) |
 | Start infra | `docker compose up -d db mailpit fake-robot-1 fake-robot-2 fake-robot-3` |
 | Backend deps | `cd backend && uv sync` |
-| Migrate | `cd backend && uv run alembic upgrade head` |
+| Migrate | `cd backend && uv run alembic upgrade head` (`uv run alembic check` = models match migrations) |
 | New migration | `cd backend && uv run alembic revision --autogenerate -m "<msg>"` |
 | Run API | `cd backend && uv run uvicorn app.main:app --reload --port 8000` |
 | Run worker | `cd backend && uv run python -m app.workers` |
-| Seed demo data | `cd backend && uv run python -m app.seed` |
-| Backend tests | `cd backend && uv run pytest -q` |
+| Seed demo data | `cd backend && uv run python -m app.seed` (not built yet: arrives with fleet/planning) |
+| Backend tests | `cd backend && uv run pytest -q` (uses the `<db>_test` database, created automatically) |
+| Fake-robot tests | `cd fake-robot && uv run pytest -q` |
 | Lint/format | `cd backend && uv run ruff check --fix . && uv run ruff format .` |
 | Types | `cd backend && uv run mypy app` |
 | Frontend dev | `cd frontend && pnpm dev` (http://localhost:5173, proxies `/api` → :8000) |
 | Regenerate API client | `cd frontend && pnpm gen:api` (reads http://localhost:8000/openapi.json) |
-| Frontend checks | `cd frontend && pnpm lint && pnpm typecheck && pnpm test` |
-| Whole stack | `docker compose up --build` |
+| Frontend checks | `cd frontend && pnpm lint && pnpm typecheck && pnpm test --run` |
+| Whole stack | `docker compose up --build` (web http://localhost:8080, API :8000, Mailpit :8025, fake robots :18081–18083) |
 
 Keep this table true. If you add or change a command, update it here.
 

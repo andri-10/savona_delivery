@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# CI never talks to real robots, the Tactile cloud or a real planner.
+env:
+  APP_ENV: test
+  ROBOT_MODE: fake
+  PLANNER_MODE: reference
+  NOTIFY_EMAIL: "off"
+  DATABASE_URL: postgresql+asyncpg://savona:savona@localhost:5432/savona
+  JWT_SECRET: ci-only-not-a-secret
+  FERNET_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=   # dummy, CI only
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      db:
+        image: postgres:16
+        env:
+          POSTGRES_USER: savona
+          POSTGRES_PASSWORD: savona
+          POSTGRES_DB: savona
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U savona" --health-interval 5s
+          --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Lint
+        run: uv run ruff check . && uv run ruff format --check .
+      - name: Types
+        run: uv run mypy app
+      - name: Migrations apply and match the models
+        run: uv run alembic upgrade head && uv run alembic check
+      - name: Tests
+        run: uv run pytest -q
+
+  fake-robot:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fake-robot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Lint
+        run: uv run ruff check . && uv run ruff format --check .
+      - name: Tests
+        run: uv run pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test --run
+      - run: pnpm build
+
+  api-contract:
+    name: OpenAPI client up to date
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install
+        run: |
+          (cd backend && uv sync --locked)
+          (cd frontend && pnpm install --frozen-lockfile)
+      - name: Start API (OpenAPI generation needs no database)
+        working-directory: backend
+        run: |
+          uv run uvicorn app.main:app --port 8000 > /tmp/api.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:8000/openapi.json > /dev/null && exit 0; sleep 1; done
+          cat /tmp/api.log; exit 1
+      - name: Regenerate client
+        working-directory: frontend
+        run: pnpm gen:api
+      - name: Fail if the committed client is stale
+        run: |
+          git diff --exit-code -- frontend/src/api/schema.d.ts \
+            || (echo "::error::frontend/src/api/schema.d.ts is out of date. Run 'cd frontend && pnpm gen:api' and commit." && exit 1)

@@ -1,33 +1,55 @@
-# Savona Campus Robot Delivery — agent starter kit
+# Savona Campus Robot Delivery
 
-This folder is the **starting content of the repository**. Copy it to where the project will live, initialise git, run the setup script, then start the AI agent with the prompt.
+Web application (with a mobile-ready REST API) for robot-based last-mile parcel delivery on the
+University of Genoa's Savona Campus. Couriers announce van arrivals and enter parcels, an
+event-triggered planner assigns them to Tactile Robots TR3/TR4, customers follow their parcels
+(and get the TR4 door code), and admins monitor parcels, customers, fleet, energy and planning.
+
+- **Rules, commands, conventions:** [AGENTS.md](AGENTS.md) (Claude Code reads it via [CLAUDE.md](CLAUDE.md))
+- **Context:** [docs/context/00-index.md](docs/context/00-index.md) → [docs/IMPLEMENTATION_OUTLINE.md](docs/IMPLEMENTATION_OUTLINE.md)
+- **Status:** [docs/PROGRESS.md](docs/PROGRESS.md)
+- **Agent prompts:** [AGENT_PROMPT.md](AGENT_PROMPT.md)
+
+## Quick start
 
 ```bash
-cp -r agent-kit ~/Projects/savona-delivery
-cd ~/Projects/savona-delivery
-git init && git add . && git commit -m "chore: agent starter kit"
-./scripts/setup_zorin.sh --with-claude
+./scripts/setup_zorin.sh            # once per machine: tools, deps, .env with generated secrets
+docker compose up --build           # everything: http://localhost:8080
 ```
-Then open a **new terminal** (and log out/in once if Docker says permission denied), `cd` into the project, run `claude`, and paste **Prompt A** from [AGENT_PROMPT.md](AGENT_PROMPT.md).
 
-## What's inside
-| Path | Purpose |
+Day-to-day development (hot reload):
+
+```bash
+docker compose up -d db mailpit fake-robot-1 fake-robot-2 fake-robot-3
+cd backend && uv run alembic upgrade head && uv run uvicorn app.main:app --reload --port 8000
+cd backend && uv run python -m app.workers          # second terminal
+cd frontend && pnpm dev                             # http://localhost:5173 (proxies /api → :8000)
+```
+
+| Service | URL |
 |---|---|
-| `AGENT_PROMPT.md` | Master prompt, continue prompt, per-phase starters, real-robot session prompt |
-| `AGENTS.md` | Rules, commands and conventions for any coding agent (Claude Code, Codex, Cursor…) |
-| `CLAUDE.md` | Claude Code entry point (imports AGENTS.md, lists skills and subagents) |
-| `docs/context/` | Project brief, paper/planner, robots (API + safety), meeting Q&A, decisions, blockers |
-| `docs/IMPLEMENTATION_OUTLINE.md` | Data model, API per role, events, integrations, 8-week plan |
-| `docs/PROGRESS.md` | Phase checklist the agent keeps up to date |
-| `docs/source/` | Original PDFs (git-ignored: the Tactile manuals are proprietary) + raw meeting answers |
-| `.claude/skills/` | `backend-module`, `domain-events`, `robot-integration` (+4 sub-guides), `planner-integration` (+2 sub-guides), `frontend-feature`, `verify-milestone` |
-| `.claude/agents/` | `robot-safety-reviewer`, `e2e-verifier` subagents |
-| `.claude/settings.json` | Pre-approved safe commands; blocks reading `.env` and `git push` |
-| `backend/pyproject.toml`, `fake-robot/pyproject.toml`, `frontend/package.json` | Dependency manifests, so setup installs everything up front |
-| `.env.example` | Every config variable with comments |
-| `scripts/setup_zorin.sh` | Installs all tools and project dependencies on Zorin OS 17/18 |
+| Web app (compose) | http://localhost:8080 |
+| Web app (`pnpm dev`) | http://localhost:5173 |
+| API + OpenAPI docs | http://localhost:8000/docs · health: `/api/v1/health` |
+| Mailpit (dev email) | http://localhost:8025 |
+| Fake robots (TR3, TR3, TR4) | http://localhost:18081 · 18082 · 18083 (`GET /status`) |
+
+The stack always starts with `ROBOT_MODE=fake`. Real robots (`lan` / `cloud`) are used only when
+a human decides so, with someone next to the robot (see AGENTS.md, hard rules).
+
+## Layout
+
+```
+backend/      FastAPI app: app/core, app/modules/*, app/adapters/*, app/workers; migrations/ (Alembic); tests/
+frontend/     React + TS + Vite: src/app (router, layouts), src/features/<role>/*, src/api (generated client)
+fake-robot/   FastAPI imitation of the Tactile robot REST API (one container per robot)
+docs/         context/, IMPLEMENTATION_OUTLINE.md, PROGRESS.md, source/ (PDFs, git-ignored)
+scripts/      setup_zorin.sh
+.github/      CI: lint, types, tests, migrations check, OpenAPI client drift
+```
 
 ## Setup script options
+
 ```
 ./scripts/setup_zorin.sh            # everything except Claude Code
   --with-claude                     # also install Claude Code CLI
@@ -35,21 +57,9 @@ Then open a **new terminal** (and log out/in once if Docker says permission deni
   --deps-only                       # tools already installed: just uv sync / pnpm install / docker pulls
   -y                                # no confirmation prompt
 ```
-It installs:
-- base build tools, `git`, `jq`, PostgreSQL client and `poppler-utils` (pdftotext)
-- **uv** + Python 3.12
-- **nvm** + Node.js 24 LTS + **pnpm**
-- **Docker Engine + Compose plugin** from Docker's official repository
 
-When run inside the project, it also:
-- creates `.env` with generated secrets
-- runs `uv sync` (backend, fake-robot) and `pnpm install` (frontend)
-- pre-pulls the Docker images
+## Before the real robots (week 5)
 
-## Working as two people
-- Backend developer: set `TRACK = backend` in Prompt A.
-- Frontend developer: set `TRACK = frontend`. The frontend uses the generated OpenAPI client, so pull the latest backend and run `pnpm gen:api` when endpoints change.
-- Both: `docs/PROGRESS.md` is the shared status. Commit it with the code.
-
-## Before week 5 (real robots)
-Fill in `TACTILE_TOKEN_*`, robot IPs/namespaces in `backend/config/robots.yaml`, and ask about blockers B1–B9 (`docs/context/06-open-questions.md`). Use the "Real-robot session" prompt in `AGENT_PROMPT.md`, and only with someone next to the robot.
+Fill in `TACTILE_TOKEN_*` and the robot IPs/namespaces, and resolve blockers B1–B9
+([docs/context/06-open-questions.md](docs/context/06-open-questions.md)). Never commit `.env` or
+`docs/source/*.pdf`.
