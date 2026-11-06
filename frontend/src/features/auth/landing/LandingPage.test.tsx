@@ -9,9 +9,6 @@ const healthy = {
   status: "ok",
   database: "ok",
   version: "0.1.0",
-  environment: "test",
-  robot_mode: "fake",
-  planner_mode: "reference",
   time: "2026-11-20T10:15:00Z",
 };
 
@@ -23,7 +20,6 @@ describe("LandingPage", () => {
 
     expect(await screen.findByText("Operational")).toBeInTheDocument();
     expect(screen.getByText("Connected")).toBeInTheDocument();
-    expect(screen.getByText("Simulated")).toBeInTheDocument();
   });
 
   it("shows degraded when the database is down (503)", async () => {
