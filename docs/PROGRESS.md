@@ -4,11 +4,13 @@ Agents update this file at the end of every slice. Humans may edit it too.
 Legend: `[ ]` todo · `[~]` in progress · `[x]` done (tests green) · `[!]` blocked (see note).
 
 ## Phase 0 — Scaffold and tooling
-- [ ] Monorepo layout, `.gitignore`, `.env.example`, `README.md`
-- [ ] `docker-compose.yml`: db, mailpit, fake-robot-1..3, backend, worker, frontend
-- [ ] Backend skeleton: config, async DB session, Alembic, error handler, health `/api/v1/health`, logging, Clock
-- [ ] Frontend skeleton: Vite + TS + Tailwind + shadcn, router, query client, API client generation (`pnpm gen:api`)
-- [ ] CI workflow: ruff, mypy, pytest, frontend lint/typecheck/test, OpenAPI client up-to-date check
+- [x] Monorepo layout, `.gitignore`, `.env.example`, `README.md`: outline §2 packages created (empty modules/adapters with docstrings); `planner-mock/`, `docs/user-manual/` come later.
+- [x] `docker-compose.yml`: db, mailpit, fake-robot-1..3 (host 18081–18083 → 18080), backend (runs migrations, :8000), worker, frontend (nginx, :8080, proxies `/api`). Fake robots are P0 placeholders: `/status` in manual shape, `execute_mission` → 501.
+- [x] Backend skeleton: `core/config.py` (pydantic-settings, SecretStr), `core/db.py` (async engine, `SessionDep` commits before the response), Alembic (async env, ruff hook), `{code,message,details}` errors, `GET /api/v1/health` (503 when DB down), redacting logging, `core/clock.py`, worker placeholder.
+- [x] Frontend skeleton: Vite + TS + Tailwind v4 + shadcn (button, card), React Router, TanStack Query, openapi-fetch client, `pnpm gen:api`, Vitest + MSW, landing page with live health.
+- [x] CI workflow (`.github/workflows/ci.yml`): backend (ruff, format, mypy, `alembic upgrade` + `alembic check`, pytest on Postgres), fake-robot, frontend (lint, typecheck, test, build), OpenAPI client drift. Not yet run on GitHub (nothing pushed).
+
+**P0 verification (2026-11-06, e2e-verifier + re-run after safety fixes):** backend ruff/format/mypy clean, 25 pytest passed, `alembic check` clean; fake-robot 5 passed; frontend lint/typecheck clean, 4 vitest passed, build ok; `gen:api` → no diff; `docker compose up --build` → 8 services up, health ok via :8000 and :8080. E2E scenario and planner schema: from phase 4.
 
 ## Phase 1 — Identity (D10)
 - [ ] User, EmailCode, RefreshToken models + migration
@@ -61,5 +63,12 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done (tests green) · `[!]` blo
 ## Blocker TODOs in code
 | Blocker | File:line | Note |
 |---|---|---|
+| B1 | backend/app/core/config.py:52 | `TACTILE_ACCESS_CODE_FIELD` unset → None; validator rejects core mission keys (`loop_mission`, `destinations`, `mission_type`). P4: locked TR4 missions on real robots must raise `NotSupported` while it is None. |
 
 ## Problems / notes
+- **docker compose `.env` quirk (fixed 2026-11-06):** compose reads `KEY=   # comment` as the value `"# comment"`. `.env.example` now keeps comments for blank values on their own line, and Settings treats `#…` values as unset. Existing `.env` files still have the old `TACTILE_ACCESS_CODE_FIELD=   # blocker B1…` line: harmless now, but worth moving the comment.
+- **Open from the P0 safety review (decide later):**
+  - (P3/P5) compose takes `ROBOT_MODE` from `.env`, so a `.env` left on `lan` after a field test would make `docker compose up` talk to real robots. Not pinned to `fake` because the definition of done requires switching modes with `.env` only. Proposal for P5: a separate `docker-compose.real.yml`, and robots config pointing at `fake-robot-N:18080` by default.
+  - (P3/P4) the log redaction only knows env secrets; add `register_secret()` for DB-stored robot tokens; never log TR4 access codes.
+  - (P1) `/api/v1/health` is public and shows `environment`/`robot_mode`/`planner_mode`; move those to an admin endpoint once auth exists.
+  - (P3) backend status parser must accept an empty/unknown `last_mission_type` (the fake returns `""` when idle; the real idle value is unknown, B8).
