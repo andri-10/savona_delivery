@@ -1,0 +1,103 @@
+name: savona-delivery
+
+# Infra only:   docker compose up -d db mailpit fake-robot-1 fake-robot-2 fake-robot-3
+# Whole stack:  docker compose up --build   (web UI on http://localhost:8080)
+
+x-backend: &backend
+  build: ./backend
+  image: savona-delivery/backend:dev
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-savona}:${POSTGRES_PASSWORD:-savona}@db:5432/${POSTGRES_DB:-savona}
+    SMTP_HOST: mailpit
+    SMTP_PORT: "1025"
+  depends_on:
+    db:
+      condition: service_healthy
+
+x-fake-robot: &fake-robot
+  build: ./fake-robot
+  image: savona-delivery/fake-robot:dev
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:18080/status', timeout=2)"]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-savona}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-savona}
+      POSTGRES_DB: ${POSTGRES_DB:-savona}
+    ports:
+      - "5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "8025:8025"   # web UI + API
+      - "1025:1025"   # SMTP
+
+  fake-robot-1:
+    <<: *fake-robot
+    environment:
+      ROBOT_ID: tr3-1
+      ROBOT_MODEL: TR3
+    ports:
+      - "18081:18080"
+
+  fake-robot-2:
+    <<: *fake-robot
+    environment:
+      ROBOT_ID: tr3-2
+      ROBOT_MODEL: TR3
+    ports:
+      - "18082:18080"
+
+  fake-robot-3:
+    <<: *fake-robot
+    environment:
+      ROBOT_ID: tr4-1
+      ROBOT_MODEL: TR4
+    ports:
+      - "18083:18080"
+
+  backend:
+    <<: *backend
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.workers"]
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  db-data:
