@@ -1,0 +1,52 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import APIRouter, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app import __version__
+from app.core import health
+from app.core.config import get_settings
+from app.core.db import dispose_engine
+from app.core.errors import ErrorOut, install_error_handlers
+from app.core.logging import configure_logging
+
+API_PREFIX = "/api/v1"
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    yield
+    await dispose_engine()
+
+
+def build_api_router() -> APIRouter:
+    api = APIRouter(prefix=API_PREFIX)
+    api.include_router(health.router)
+    return api
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    configure_logging(settings)
+    app = FastAPI(
+        title="Savona Campus Robot Delivery API",
+        version=__version__,
+        lifespan=lifespan,
+        redoc_url=None,
+        # Every error uses {code, message, details}; document it so the generated client knows.
+        responses={422: {"model": ErrorOut}, "4XX": {"model": ErrorOut}},
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    install_error_handlers(app)
+    app.include_router(build_api_router())
+    return app
+
+
+app = create_app()
