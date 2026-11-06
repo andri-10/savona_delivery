@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Cookie, status
+from fastapi import APIRouter, Cookie, Response, status
 
 from app.core.api import PUBLIC, reqs
 from app.core.errors import error_responses, not_implemented
@@ -92,6 +92,7 @@ async def logout(refresh_token: RefreshCookie = None) -> None:
 @public_router.post(
     "/password-reset",
     status_code=status.HTTP_202_ACCEPTED,
+    response_class=Response,
     responses=error_responses(429),
     summary="Email a reset code (always 202, so emails cannot be probed)",
     openapi_extra=reqs(),

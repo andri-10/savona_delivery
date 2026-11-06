@@ -59,6 +59,18 @@ def error_responses(*codes: int) -> dict[int | str, dict[str, Any]]:
     return {c: {"model": ErrorOut, "description": _ERROR_DESCRIPTIONS[c]} for c in codes}
 
 
+def stream_error_responses(*codes: int) -> dict[int | str, dict[str, Any]]:
+    """Like `error_responses`, for routes whose success media type is not JSON (SSE).
+
+    FastAPI documents `model=` responses with the route's media type; errors are JSON, so
+    these entries spell the content out and also replace the app-wide 4XX/5XX/422 entries.
+    """
+    content = {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorOut"}}}
+    keys: dict[int | str, str] = {c: _ERROR_DESCRIPTIONS[c] for c in codes}
+    keys |= {422: "Validation error", "4XX": "Client error", "5XX": "Server error"}
+    return {k: {"description": d, "content": content} for k, d in keys.items()}
+
+
 def _error_response(status: int, code: str, message: str, details: Any = None) -> JSONResponse:
     body = ErrorOut(code=code, message=message, details=jsonable_encoder(details))
     return JSONResponse(status_code=status, content=body.model_dump())

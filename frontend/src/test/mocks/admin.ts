@@ -1,0 +1,227 @@
+/** Admin endpoints: monitoring (AD-1..AD-5), buildings ↔ destinations, robot actions. */
+import { HttpResponse } from "msw";
+
+import {
+  at,
+  buildings,
+  customerDetail,
+  customers,
+  destinations,
+  energyOverview,
+  energySettings,
+  kpis,
+  missions,
+  parcels,
+  planningRuns,
+  robotDetail,
+  robots,
+  telemetry,
+  toAdminParcel,
+  toAdminParcelDetail,
+  toMission,
+  toRun,
+} from "./data";
+import { http, notFound, paginate, sseHeaders, sseStream, type Schemas } from "./http";
+
+const accepted = (robot_id: string, action: Schemas["RobotActionOut"]["action"]) => ({
+  robot_id,
+  action,
+  accepted_at: new Date().toISOString(),
+});
+
+export const adminHandlers = [
+  // ---- parcels (AD-1)
+  http.get("/api/v1/admin/parcels", ({ request, query, response }) => {
+    const states = query.getAll("state");
+    const customerId = query.get("customer_id");
+    const robotId = query.get("robot_id");
+    const locked = query.get("requires_locked");
+    const q = query.get("q")?.toLowerCase();
+    const rows = parcels
+      .filter((p) => states.length === 0 || states.includes(p.state))
+      .filter((p) => !customerId || p.customer_id === customerId)
+      .filter((p) => !robotId || p.robot_id === robotId)
+      .filter((p) => locked === null || (p.delivery_method === "locked") === (locked === "true"))
+      .filter((p) => !q || p.tracking_code.toLowerCase().includes(q))
+      .map(toAdminParcel);
+    return response(200).json(paginate(rows, request.url));
+  }),
+  http.get("/api/v1/admin/parcels/{parcel_id}", ({ params, response }) => {
+    const p = parcels.find((x) => x.id === params.parcel_id);
+    return p ? response(200).json(toAdminParcelDetail(p)) : response(404).json(notFound("Parcel"));
+  }),
+
+  // ---- customers & buildings (AD-2)
+  http.get("/api/v1/admin/customers", ({ request, query, response }) => {
+    const building = query.get("building_id");
+    const q = query.get("q")?.toLowerCase();
+    const rows = customers
+      .filter((c) => !building || c.building_id === building)
+      .filter((c) => !q || c.display_name.toLowerCase().includes(q) || c.email.includes(q));
+    return response(200).json(paginate(rows, request.url));
+  }),
+  http.get("/api/v1/admin/customers/{customer_id}", ({ params, response }) => {
+    const c = customerDetail(params.customer_id);
+    return c ? response(200).json(c) : response(404).json(notFound("Customer"));
+  }),
+  http.get("/api/v1/admin/buildings", ({ request, response }) =>
+    response(200).json(paginate(buildings, request.url)),
+  ),
+  http.post("/api/v1/admin/buildings", async ({ request, response }) => {
+    const body = await request.json();
+    const dest = destinations.find((d) => d.id === body.destination_id);
+    const building = {
+      id: crypto.randomUUID(),
+      name: body.name,
+      campus_x: body.campus_x,
+      campus_y: body.campus_y,
+      destination_id: dest?.id ?? null,
+      destination_name: dest?.name ?? null,
+      allowed_models: body.allowed_models ?? ["TR3", "TR4"],
+      customer_count: 0,
+    } satisfies Schemas["BuildingAdminOut"];
+    buildings.push(building);
+    return response(201).json(building);
+  }),
+  http.get("/api/v1/admin/buildings/{building_id}", ({ params, response }) => {
+    const b = buildings.find((x) => x.id === params.building_id);
+    return b ? response(200).json(b) : response(404).json(notFound("Building"));
+  }),
+  http.patch("/api/v1/admin/buildings/{building_id}", async ({ params, request, response }) => {
+    const b = buildings.find((x) => x.id === params.building_id);
+    if (!b) return response(404).json(notFound("Building"));
+    const body = await request.json();
+    if (body.destination_id !== undefined) {
+      const dest = destinations.find((d) => d.id === body.destination_id);
+      b.destination_id = dest?.id ?? null;
+      b.destination_name = dest?.name ?? null;
+    }
+    b.name = body.name ?? b.name;
+    b.campus_x = body.campus_x ?? b.campus_x;
+    b.campus_y = body.campus_y ?? b.campus_y;
+    b.allowed_models = body.allowed_models ?? b.allowed_models;
+    return response(200).json(b);
+  }),
+  http.delete("/api/v1/admin/buildings/{building_id}", ({ params, response }) => {
+    const b = buildings.find((x) => x.id === params.building_id);
+    if (!b) return response(404).json(notFound("Building"));
+    if (b.customer_count > 0) {
+      return response(409).json({ code: "building_in_use", message: `${b.customer_count} customers live in this building`, details: null });
+    }
+    buildings.splice(buildings.indexOf(b), 1);
+    return response(204).empty();
+  }),
+
+  // ---- fleet (AD-3, AD-4)
+  http.get("/api/v1/admin/robots", ({ request, response }) => response(200).json(paginate(robots, request.url))),
+  http.get("/api/v1/admin/robots/{robot_id}", ({ params, response }) => {
+    const r = robotDetail(params.robot_id);
+    return r ? response(200).json(r) : response(404).json(notFound("Robot"));
+  }),
+  http.get("/api/v1/admin/robots/{robot_id}/telemetry", ({ params, response }) =>
+    robots.some((r) => r.id === params.robot_id)
+      ? response(200).json(telemetry(params.robot_id))
+      : response(404).json(notFound("Robot")),
+  ),
+  http.post("/api/v1/admin/robots/{robot_id}/stop", ({ params, response }) => {
+    const r = robots.find((x) => x.id === params.robot_id);
+    if (!r) return response(404).json(notFound("Robot"));
+    if (!r.current_mission_id) {
+      return response(409).json({ code: "no_active_mission", message: `${r.name} has no mission to stop`, details: null });
+    }
+    return response(202).json(accepted(r.id, "stop"));
+  }),
+  http.post("/api/v1/admin/robots/{robot_id}/charge", ({ params, response }) => {
+    const r = robots.find((x) => x.id === params.robot_id);
+    if (!r) return response(404).json(notFound("Robot"));
+    if (r.state !== "IDLE") {
+      return response(409).json({ code: "robot_busy", message: `${r.name} is ${r.state.toLowerCase()}`, details: null });
+    }
+    return response(202).json(accepted(r.id, "charge"));
+  }),
+  http.post("/api/v1/admin/robots/{robot_id}/say", ({ params, response }) =>
+    robots.some((r) => r.id === params.robot_id)
+      ? response(202).json(accepted(params.robot_id, "say"))
+      : response(404).json(notFound("Robot")),
+  ),
+  http.get("/api/v1/admin/missions", ({ request, query, response }) => {
+    const robotId = query.get("robot_id");
+    const states = query.getAll("state");
+    const rows = missions
+      .filter((m) => !robotId || m.robot_id === robotId)
+      .filter((m) => states.length === 0 || states.includes(m.state))
+      .map(toMission);
+    return response(200).json(paginate(rows, request.url));
+  }),
+  http.get("/api/v1/admin/missions/{mission_id}", ({ params, response }) => {
+    const m = missions.find((x) => x.id === params.mission_id);
+    return m ? response(200).json(m) : response(404).json(notFound("Mission"));
+  }),
+  http.get("/api/v1/admin/destinations", ({ request, query, response }) => {
+    const kind = query.get("kind");
+    return response(200).json(paginate(destinations.filter((d) => !kind || d.kind === kind), request.url));
+  }),
+  http.post("/api/v1/admin/destinations/sync", ({ response }) =>
+    response(200).json({ created: 0, updated: 1, unchanged: destinations.length - 1, synced_at: new Date().toISOString() }),
+  ),
+
+  // ---- energy (AD-3)
+  http.get("/api/v1/admin/energy", ({ response }) => response(200).json(energyOverview())),
+  http.put("/api/v1/admin/energy/settings", async ({ request, response }) => {
+    const body = await request.json();
+    Object.assign(energySettings, body, { updated_at: new Date().toISOString() });
+    return response(200).json(energySettings);
+  }),
+
+  // ---- planning (AD-5)
+  http.get("/api/v1/admin/planning/status", ({ response }) =>
+    response(200).json({
+      state: "idle",
+      planner_mode: "reference",
+      current_run_id: null,
+      pending_triggers: 0,
+      last_run: toRun(planningRuns[0]),
+      last_update: planningRuns[0].started_at,
+    }),
+  ),
+  http.get("/api/v1/admin/planning/runs", ({ request, query, response }) => {
+    const status = query.get("status");
+    const rows = planningRuns.filter((r) => !status || r.status === status).map(toRun);
+    return response(200).json(paginate(rows, request.url));
+  }),
+  http.get("/api/v1/admin/planning/runs/{run_id}", ({ params, response }) => {
+    const run = planningRuns.find((r) => r.id === params.run_id);
+    return run ? response(200).json(run) : response(404).json(notFound("Planning run"));
+  }),
+  http.post("/api/v1/admin/planning/trigger", ({ response }) =>
+    response(202).json({ accepted_at: new Date().toISOString(), coalesced: false }),
+  ),
+  http.get("/api/v1/admin/planning/kpis", ({ query, response }) =>
+    response(200).json(kpis(query.get("from") ?? at(-60 * 12), query.get("to") ?? at(0))),
+  ),
+
+  // ---- live updates: robots on a mission move a little every 2 s
+  http.get("/api/v1/admin/stream", () => {
+    let tick = 0;
+    const stream = sseStream(() => {
+      const moving = robots.filter((r) => r.state === "DELIVERING");
+      const robot = moving[tick % moving.length];
+      tick += 1;
+      const event: Schemas["RobotPositionEvent"] = {
+        type: "robot.position",
+        robot: {
+          robot_id: robot.id,
+          state: robot.state,
+          x: (robot.x ?? 0) + tick * 0.6,
+          y: (robot.y ?? 0) + tick * 0.3,
+          yaw: robot.yaw,
+          battery_pct: Math.max(0, (robot.battery_pct ?? 50) - tick * 0.05),
+          speed_mps: robot.speed_mps,
+          ts: new Date().toISOString(),
+        },
+      };
+      return event;
+    });
+    return new HttpResponse(stream, { headers: sseHeaders });
+  }),
+];

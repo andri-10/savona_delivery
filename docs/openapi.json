@@ -463,12 +463,7 @@
         },
         "responses": {
           "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation error",
@@ -5234,7 +5229,7 @@
           "422": {
             "description": "Validation error",
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
                 }
@@ -5244,7 +5239,7 @@
           "4XX": {
             "description": "Client error",
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
                 }
@@ -5254,7 +5249,7 @@
           "5XX": {
             "description": "Server error",
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
                 }
@@ -5264,7 +5259,7 @@
           "401": {
             "description": "Missing, invalid or expired credentials",
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
                 }
@@ -5274,7 +5269,7 @@
           "403": {
             "description": "Authenticated, but this role may not use the endpoint",
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
                 }
@@ -5369,7 +5364,7 @@
           "422": {
             "description": "Validation error",
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
                 }
@@ -5379,7 +5374,7 @@
           "4XX": {
             "description": "Client error",
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
                 }
@@ -5389,7 +5384,7 @@
           "5XX": {
             "description": "Server error",
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
                 }
@@ -5399,7 +5394,7 @@
           "401": {
             "description": "Missing, invalid or expired credentials",
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
                 }
@@ -5409,7 +5404,7 @@
           "403": {
             "description": "Authenticated, but this role may not use the endpoint",
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
                 }

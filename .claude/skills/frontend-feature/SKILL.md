@@ -22,7 +22,7 @@ src/
 ```
 
 ## Steps for a new page
-1. Make sure the backend endpoint exists. Run `pnpm gen:api` (backend on :8000) to refresh `src/api/schema.d.ts`.
+1. Make sure the endpoint exists in `docs/openapi.json` (see `docs/api-contract.md`). Run `pnpm gen:api:file` to refresh `src/api/schema.d.ts`. Without a backend, develop against `pnpm dev:mock`; mock data lives in `src/test/mocks/` (one file per role, typed by the schema).
 2. Add query/mutation hooks in `src/api/queries/<area>.ts` with a key factory (`parcelKeys.detail(id)`).
 3. Build the page with shadcn components. Every page handles **loading** (skeleton), **empty** (EmptyState with a next action), and **error** (ErrorState with retry).
 4. Forms: zod schema mirrors the backend rules (e.g. time windows: ≤ 2/day, ≥ 2 h). Show server `{code, message, details}` errors next to fields.

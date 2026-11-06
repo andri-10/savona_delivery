@@ -1,4 +1,6 @@
 import { setupServer } from "msw/node";
 
-/** Shared MSW server; tests add handlers with `server.use(...)`. */
-export const server = setupServer();
+import { handlers } from "./mocks/handlers";
+
+/** Shared MSW server with every endpoint mocked; tests override with `server.use(...)`. */
+export const server = setupServer(...handlers);

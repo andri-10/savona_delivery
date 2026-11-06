@@ -89,7 +89,7 @@ jobs:
       - run: pnpm build
 
   api-contract:
-    name: OpenAPI client up to date
+    name: API contract and client up to date
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -108,16 +108,11 @@ jobs:
         run: |
           (cd backend && uv sync --locked)
           (cd frontend && pnpm install --frozen-lockfile)
-      - name: Start API (OpenAPI generation needs no database)
+      - name: docs/openapi.json and docs/api-contract.md match the code
         working-directory: backend
+        run: uv run python -m app.export_openapi --check
+      - name: Generated TypeScript client matches docs/openapi.json
         run: |
-          uv run uvicorn app.main:app --port 8000 > /tmp/api.log 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://localhost:8000/openapi.json > /dev/null && exit 0; sleep 1; done
-          cat /tmp/api.log; exit 1
-      - name: Regenerate client
-        working-directory: frontend
-        run: pnpm gen:api
-      - name: Fail if the committed client is stale
-        run: |
+          (cd frontend && pnpm gen:api:file)
           git diff --exit-code -- frontend/src/api/schema.d.ts \
-            || (echo "::error::frontend/src/api/schema.d.ts is out of date. Run 'cd frontend && pnpm gen:api' and commit." && exit 1)
+            || (echo "::error::Run 'cd frontend && pnpm gen:api:file' and commit." && exit 1)

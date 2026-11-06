@@ -1,4 +1,5 @@
 /// <reference types="vitest/config" />
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -20,5 +21,10 @@ export default defineConfig({
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
     css: false,
+    // The exported contract, for the test that checks every operation has a mock. Read only
+    // under Vitest: the Docker build context (frontend/) does not contain docs/.
+    provide: process.env.VITEST
+      ? { openapiSpec: readFileSync(path.resolve(__dirname, "../docs/openapi.json"), "utf8") }
+      : {},
   },
 });

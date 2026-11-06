@@ -275,6 +275,9 @@ importers:
       msw:
         specifier: ^2.7.0
         version: 2.15.0(@types/node@22.20.5)(typescript@5.7.3)
+      openapi-msw:
+        specifier: ^2.1.1
+        version: 2.1.1(msw@2.15.0(@types/node@22.20.5)(typescript@5.7.3))
       openapi-typescript:
         specifier: ^7.4.4
         version: 7.13.0(typescript@5.7.3)
@@ -2092,6 +2095,11 @@ packages:
 
   openapi-fetch@0.13.8:
     resolution: {integrity: sha512-yJ4QKRyNxE44baQ9mY5+r/kAzZ8yXMemtNAOFwOzRXJscdjSxxzWSNlyBAr+o5JjkUw9Lc3W7OIoca0cY3PYnQ==}
+
+  openapi-msw@2.1.1:
+    resolution: {integrity: sha512-i1VM4ZbM5r0bS2w/sVv0MuUjfRw+ub68LKO+oqUeVC9QVTjghytDGy+GVEFrb3FUV7l5BwAVbpiqlWjZ9RIALw==}
+    peerDependencies:
+      msw: ^2.10.5 || ^3.0.0
 
   openapi-typescript-helpers@0.0.15:
     resolution: {integrity: sha512-opyTPaunsklCBpTK8JGef6mfPhLSnyy5a0IN9vKtx3+4aExf+KxEqYwIy3hqkedXIB97u357uLMJsOnm3GVjsw==}
@@ -4290,6 +4298,10 @@ snapshots:
   openapi-fetch@0.13.8:
     dependencies:
       openapi-typescript-helpers: 0.0.15
+
+  openapi-msw@2.1.1(msw@2.15.0(@types/node@22.20.5)(typescript@5.7.3)):
+    dependencies:
+      msw: 2.15.0(@types/node@22.20.5)(typescript@5.7.3)
 
   openapi-typescript-helpers@0.0.15: {}
 

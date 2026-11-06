@@ -22,7 +22,8 @@ cd frontend && pnpm test --run
 ```
 
 ## 3. API contract
-- `cd frontend && pnpm gen:api && git diff --exit-code src/api/schema.d.ts`: the client is up to date.
+- `cd backend && uv run python -m app.export_openapi --check`: `docs/openapi.json` and `docs/api-contract.md` match the code.
+- `cd frontend && pnpm gen:api:file && git diff --exit-code src/api/schema.d.ts`: the client is up to date (the MSW mocks are type-checked against it by `pnpm typecheck`, and `pnpm test` checks every operation has a mock).
 - `cd backend && uv run python -m app.adapters.planner.export_schema && git diff --exit-code ../docs/planner-contract.schema.json` (from phase 4).
 
 ## 4. End-to-end scenario (from phase 4), fake robots, `TIME_SCALE` ≥ 10

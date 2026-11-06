@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, status
 from fastapi.sse import EventSourceResponse
 
 from app.core.api import reqs
-from app.core.errors import error_responses, not_implemented
+from app.core.errors import error_responses, not_implemented, stream_error_responses
 from app.core.pagination import Page, PageDep
 from app.modules.identity.deps import require_stream_role, role_router
 from app.modules.identity.schemas import Role
@@ -20,13 +20,13 @@ customer_stream_router = APIRouter(
     prefix="/customer",
     tags=["customer"],
     dependencies=[Depends(require_stream_role(Role.customer))],
-    responses=error_responses(401, 403),
+    responses=stream_error_responses(401, 403),
 )
 admin_stream_router = APIRouter(
     prefix="/admin",
     tags=["admin"],
     dependencies=[Depends(require_stream_role(Role.admin))],
-    responses=error_responses(401, 403),
+    responses=stream_error_responses(401, 403),
 )
 
 
