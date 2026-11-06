@@ -1,6 +1,7 @@
 # secrets
 .env
 *.env
+.env.*
 !.env.example
 
 # proprietary manuals and source PDFs (keep local only)
