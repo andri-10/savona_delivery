@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/system": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Deployment info: environment, robot/planner/email modes, database */
+        get: operations["admin_get_system_info"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/register": {
         parameters: {
             query?: never;
@@ -30,7 +47,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Sign up as customer or courier; emails a verification code */
+        /**
+         * Sign up as customer or courier; emails a verification code
+         * @description 422 `unknown_building` if the building does not exist.
+         */
         post: operations["auth_register"];
         delete?: never;
         options?: never;
@@ -47,7 +67,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Confirm the email with the 6-digit code */
+        /**
+         * Confirm the email with the 6-digit code
+         * @description 400 `invalid_code` for a wrong, expired, replaced or over-tried code (5 tries). Lost code: use password reset, which also confirms the email.
+         */
         post: operations["auth_verify_email"];
         delete?: never;
         options?: never;
@@ -66,7 +89,7 @@ export interface paths {
         put?: never;
         /**
          * Access token in the body, refresh token as httpOnly cookie
-         * @description 403 `email_not_verified` until the email is confirmed. Rate limited per email and IP (429).
+         * @description 403 `email_not_verified` until the email is confirmed. Rate limited per email and IP (429 `too_many_attempts` with `Retry-After`).
          */
         post: operations["auth_login"];
         delete?: never;
@@ -84,7 +107,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Rotate the refresh cookie and return a new access token */
+        /**
+         * Rotate the refresh cookie and return a new access token
+         * @description 401 `refresh_token_reused` when an already rotated token comes back after the grace period: every session from that login is revoked.
+         */
         post: operations["auth_refresh"];
         delete?: never;
         options?: never;
@@ -138,7 +164,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Set a new password with the emailed code; revokes all refresh tokens */
+        /**
+         * Set a new password with the emailed code; revokes all refresh tokens
+         * @description Also confirms the email address.
+         */
         post: operations["auth_confirm_password_reset"];
         delete?: never;
         options?: never;
@@ -160,7 +189,10 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Update own profile, building (customers) and email preference */
+        /**
+         * Update own profile, building (customers) and email preference
+         * @description 422 `field_not_allowed` for fields of another role, 422 `unknown_building`.
+         */
         patch: operations["auth_update_me"];
         trace?: never;
     };
@@ -1478,12 +1510,6 @@ export interface components {
             database: "ok" | "down";
             /** Version */
             version: string;
-            /** Environment */
-            environment: string;
-            /** Robot Mode */
-            robot_mode: string;
-            /** Planner Mode */
-            planner_mode: string;
             /**
              * Time
              * Format: date-time
@@ -2530,6 +2556,43 @@ export interface components {
              */
             expires_in: number;
         };
+        /** SystemInfoOut */
+        SystemInfoOut: {
+            /** Version */
+            version: string;
+            /** Environment */
+            environment: string;
+            /**
+             * Database
+             * @enum {string}
+             */
+            database: "ok" | "down";
+            /**
+             * Robot Mode
+             * @enum {string}
+             */
+            robot_mode: "fake" | "lan" | "cloud";
+            /**
+             * Planner Mode
+             * @enum {string}
+             */
+            planner_mode: "reference" | "http";
+            /**
+             * Notify Email
+             * @enum {string}
+             */
+            notify_email: "off" | "smtp";
+            /**
+             * Energy Provider
+             * @description `static` until a real EMS exists
+             */
+            energy_provider: string;
+            /**
+             * Time
+             * Format: date-time
+             */
+            time: string;
+        };
         /** TelemetryOut */
         TelemetryOut: {
             /**
@@ -2808,6 +2871,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_get_system_info: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemInfoOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
                 };
             };
             /** @description Client error */

@@ -34,6 +34,9 @@ class UUIDPrimaryKeyMixin:
 
 
 class TimestampMixin:
+    # Load server-side defaults (RETURNING) on insert/update: async sessions cannot lazy-load.
+    __mapper_args__: ClassVar[dict[str, Any]] = {"eager_defaults": True}
+
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 

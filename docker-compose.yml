@@ -13,6 +13,9 @@ x-backend: &backend
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-savona}:${POSTGRES_PASSWORD:-savona}@db:5432/${POSTGRES_DB:-savona}
     SMTP_HOST: mailpit
     SMTP_PORT: "1025"
+    # Trust X-Forwarded-For from nginx so login throttling sees the real client IP.
+    # Only nginx should be reachable in production (here :8000 is also published for dev).
+    FORWARDED_ALLOW_IPS: "*"
   depends_on:
     db:
       condition: service_healthy

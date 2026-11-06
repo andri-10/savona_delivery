@@ -15,6 +15,7 @@ from app.core.config import REPO_DIR
 from app.export_openapi import REQUIREMENTS, outputs
 from app.main import API_PREFIX, create_app
 from app.modules.identity.deps import CurrentUser, require_role
+from app.modules.identity.models import User
 from app.modules.identity.schemas import Role
 
 APP = create_app()
@@ -97,25 +98,15 @@ def test_public_routes_are_only_auth_buildings_and_health() -> None:
     assert public_areas == {"auth", "buildings", "health"}
 
 
-async def test_public_stub_answers_501_in_error_format(anon: AsyncClient) -> None:
-    res = await anon.post(
-        "/api/v1/auth/login", json={"email": "giulia@example.org", "password": "secret-pass"}
-    )
-
-    assert res.status_code == 501
-    assert res.json() == {
-        "code": "not_implemented",
-        "message": "Not implemented yet (planned for phase 1)",
-        "details": {"phase": "1"},
-    }
+def _fake_user(role: Role) -> CurrentUser:
+    user = User(id=uuid4(), email=f"{role.value}@example.org", role=role, email_verified=True)
+    return CurrentUser(id=user.id, role=role, email=user.email, user=user)
 
 
 @pytest.fixture
 async def courier() -> AsyncIterator[AsyncClient]:
     app = create_app()
-    app.dependency_overrides[require_role(Role.courier)] = lambda: CurrentUser(
-        id=uuid4(), role=Role.courier
-    )
+    app.dependency_overrides[require_role(Role.courier)] = lambda: _fake_user(Role.courier)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
 
@@ -131,6 +122,11 @@ async def test_courier_posts_require_an_idempotency_key(courier: AsyncClient) ->
     assert missing.status_code == 422
     assert missing.json()["details"][0]["loc"] == ["header", "Idempotency-Key"]
     assert present.status_code == 501
+    assert present.json() == {
+        "code": "not_implemented",
+        "message": "Not implemented yet (planned for phase 2)",
+        "details": {"phase": "2"},
+    }
 
 
 async def test_parcel_rows_are_validated(courier: AsyncClient) -> None:

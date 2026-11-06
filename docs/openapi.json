@@ -66,12 +66,94 @@
         }
       }
     },
+    "/api/v1/admin/system": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Deployment info: environment, robot/planner/email modes, database",
+        "operationId": "admin_get_system_info",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemInfoOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "x-requirements": [
+          "AD-4",
+          "AD-5"
+        ],
+        "x-added": "Moved out of the public /health (P1)"
+      }
+    },
     "/api/v1/auth/register": {
       "post": {
         "tags": [
           "auth"
         ],
         "summary": "Sign up as customer or courier; emails a verification code",
+        "description": "422 `unknown_building` if the building does not exist.",
         "operationId": "auth_register",
         "requestBody": {
           "content": {
@@ -144,6 +226,7 @@
           "auth"
         ],
         "summary": "Confirm the email with the 6-digit code",
+        "description": "400 `invalid_code` for a wrong, expired, replaced or over-tried code (5 tries). Lost code: use password reset, which also confirms the email.",
         "operationId": "auth_verify_email",
         "requestBody": {
           "content": {
@@ -209,7 +292,7 @@
           "auth"
         ],
         "summary": "Access token in the body, refresh token as httpOnly cookie",
-        "description": "403 `email_not_verified` until the email is confirmed. Rate limited per email and IP (429).",
+        "description": "403 `email_not_verified` until the email is confirmed. Rate limited per email and IP (429 `too_many_attempts` with `Retry-After`).",
         "operationId": "auth_login",
         "requestBody": {
           "content": {
@@ -302,6 +385,7 @@
           "auth"
         ],
         "summary": "Rotate the refresh cookie and return a new access token",
+        "description": "401 `refresh_token_reused` when an already rotated token comes back after the grace period: every session from that login is revoked.",
         "operationId": "auth_refresh",
         "parameters": [
           {
@@ -515,6 +599,7 @@
           "auth"
         ],
         "summary": "Set a new password with the emailed code; revokes all refresh tokens",
+        "description": "Also confirms the email address.",
         "operationId": "auth_confirm_password_reset",
         "requestBody": {
           "content": {
@@ -655,6 +740,7 @@
           "auth"
         ],
         "summary": "Update own profile, building (customers) and email preference",
+        "description": "422 `field_not_allowed` for fields of another role, 422 `unknown_building`.",
         "operationId": "auth_update_me",
         "requestBody": {
           "content": {
@@ -7240,18 +7326,6 @@
             "type": "string",
             "title": "Version"
           },
-          "environment": {
-            "type": "string",
-            "title": "Environment"
-          },
-          "robot_mode": {
-            "type": "string",
-            "title": "Robot Mode"
-          },
-          "planner_mode": {
-            "type": "string",
-            "title": "Planner Mode"
-          },
           "time": {
             "type": "string",
             "format": "date-time",
@@ -7263,9 +7337,6 @@
           "status",
           "database",
           "version",
-          "environment",
-          "robot_mode",
-          "planner_mode",
           "time"
         ],
         "title": "HealthOut"
@@ -9889,6 +9960,73 @@
         ],
         "title": "StreamTokenOut",
         "description": "Separate token type (rejected as a Bearer token; access tokens are rejected by the\nstreams). Checked when the stream opens; the server closes streams after at most the\naccess-token lifetime and on logout, and the client reconnects with a fresh token."
+      },
+      "SystemInfoOut": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "environment": {
+            "type": "string",
+            "title": "Environment"
+          },
+          "database": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "down"
+            ],
+            "title": "Database"
+          },
+          "robot_mode": {
+            "type": "string",
+            "enum": [
+              "fake",
+              "lan",
+              "cloud"
+            ],
+            "title": "Robot Mode"
+          },
+          "planner_mode": {
+            "type": "string",
+            "enum": [
+              "reference",
+              "http"
+            ],
+            "title": "Planner Mode"
+          },
+          "notify_email": {
+            "type": "string",
+            "enum": [
+              "off",
+              "smtp"
+            ],
+            "title": "Notify Email"
+          },
+          "energy_provider": {
+            "type": "string",
+            "title": "Energy Provider",
+            "description": "`static` until a real EMS exists"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Time"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "environment",
+          "database",
+          "robot_mode",
+          "planner_mode",
+          "notify_email",
+          "energy_provider",
+          "time"
+        ],
+        "title": "SystemInfoOut"
       },
       "TelemetryOut": {
         "properties": {
