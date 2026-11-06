@@ -64,8 +64,10 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | POST | `/courier/van-arrivals` | Announce an expected van arrival | bearer | 201 | 401, 403, 409, 422 | EV-1, CO-1 |
 | GET | `/courier/van-arrivals` | Own arrivals, newest first | bearer | 200 | 401, 403, 422 | CO-1 |
 | GET | `/courier/van-arrivals/{arrival_id}` | Own arrival with its parcels | bearer | 200 | 401, 403, 404, 422 | CO-1, CO-2 |
+| DELETE | `/courier/van-arrivals/{arrival_id}` | Cancel an expected arrival and remove its parcels (409 once the van has arrived) | bearer | 204 | 401, 403, 404, 409, 422 | CO-1 |
 | POST | `/courier/van-arrivals/{arrival_id}/arrive` | Confirm the van is at the depot → parcels AT_DEPOT, planning triggered | bearer | 200 | 401, 403, 404, 409, 422 | EV-1, CO-1 |
 | POST | `/courier/van-arrivals/{arrival_id}/parcels` | Bulk add parcels (rows or parsed CSV); duplicates are reported, not re-added | bearer | 201 | 401, 403, 404, 409, 422 | EV-1, CO-2 |
+| DELETE | `/courier/van-arrivals/{arrival_id}/parcels/{parcel_id}` | Remove a parcel entered by mistake (only while the arrival is expected, else 409) | bearer | 204 | 401, 403, 404, 409, 422 | CO-2 |
 
 ## Customer
 
@@ -124,8 +126,8 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 |---|---|---|
 | EV-1 | Delivery van arrival: courier announces expected/actual arrival and parcels | `POST /courier/van-arrivals`<br>`POST /courier/van-arrivals/{arrival_id}/arrive`<br>`POST /courier/van-arrivals/{arrival_id}/parcels` |
 | EV-2 | Robot departure: customer notified, plus the code for a closed compartment | `GET /customer/parcels/{parcel_id}/access-code`<br>`GET /customer/notifications`<br>`GET /customer/stream` |
-| CO-1 | Courier notifies they are about to arrive / have arrived at the depot | `POST /courier/van-arrivals`<br>`GET /courier/van-arrivals`<br>`GET /courier/van-arrivals/{arrival_id}`<br>`POST /courier/van-arrivals/{arrival_id}/arrive` |
-| CO-2 | Courier enters the parcels they carry | `GET /courier/van-arrivals/{arrival_id}`<br>`POST /courier/van-arrivals/{arrival_id}/parcels` |
+| CO-1 | Courier notifies they are about to arrive / have arrived at the depot | `POST /courier/van-arrivals`<br>`GET /courier/van-arrivals`<br>`GET /courier/van-arrivals/{arrival_id}`<br>`DELETE /courier/van-arrivals/{arrival_id}`<br>`POST /courier/van-arrivals/{arrival_id}/arrive` |
+| CO-2 | Courier enters the parcels they carry | `GET /courier/van-arrivals/{arrival_id}`<br>`POST /courier/van-arrivals/{arrival_id}/parcels`<br>`DELETE /courier/van-arrivals/{arrival_id}/parcels/{parcel_id}` |
 | CU-1 | Customer views own parcels and delivery status | `GET /customer/parcels`<br>`GET /customer/parcels/{parcel_id}`<br>`GET /customer/stream` |
 | CU-2 | Customer views robot delivery info once a robot is assigned | `GET /customer/parcels/{parcel_id}`<br>`GET /config/map`<br>`GET /customer/stream` |
 | CU-3 | Customer is notified when the robot is about to depart | `GET /customer/notifications`<br>`POST /customer/notifications/{notification_id}/read`<br>`GET /customer/stream` |
@@ -145,6 +147,8 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | POST | `/auth/stream-token` | EventSource cannot send an Authorization header (frontend skill) |
 | GET | `/buildings` | Customers pick their building at sign-up (Q22) |
 | GET | `/courier/van-arrivals/{arrival_id}` | Arrival detail page with parcel entry |
+| DELETE | `/courier/van-arrivals/{arrival_id}` | Courier can cancel an arrival announced by mistake |
+| DELETE | `/courier/van-arrivals/{arrival_id}/parcels/{parcel_id}` | Courier can correct a wrong parcel row before arrival |
 | POST | `/admin/robots/{robot_id}/say` | Admin say action from the feature list |
 | GET | `/admin/destinations` | Needed to map buildings to destinations |
 | GET | `/config/map` | Map calibration (AGENTS.md frontend conventions) |

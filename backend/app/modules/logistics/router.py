@@ -83,4 +83,26 @@ async def add_parcels(
     raise not_implemented("2")
 
 
+@router.delete(
+    "/{arrival_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(404, 409),
+    summary="Cancel an expected arrival and remove its parcels (409 once the van has arrived)",
+    openapi_extra=reqs("CO-1", added="Courier can cancel an arrival announced by mistake"),
+)
+async def cancel_arrival(arrival_id: UUID) -> None:
+    raise not_implemented("2")
+
+
+@router.delete(
+    "/{arrival_id}/parcels/{parcel_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(404, 409),
+    summary="Remove a parcel entered by mistake (only while the arrival is expected, else 409)",
+    openapi_extra=reqs("CO-2", added="Courier can correct a wrong parcel row before arrival"),
+)
+async def remove_parcel(arrival_id: UUID, parcel_id: UUID) -> None:
+    raise not_implemented("2")
+
+
 routers = [router]

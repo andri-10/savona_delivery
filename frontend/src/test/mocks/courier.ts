@@ -72,4 +72,26 @@ export const courierHandlers = [
     arrival.parcel_count = arrival.parcels.length;
     return response(201).json({ created, duplicates });
   }),
+  http.delete("/api/v1/courier/van-arrivals/{arrival_id}", ({ params, response }) => {
+    const arrival = arrivals.find((a) => a.id === params.arrival_id);
+    if (!arrival) return response(404).json(notFound("Van arrival"));
+    if (arrival.status === "arrived") {
+      return response(409).json({ code: "already_arrived", message: "This van is already at the depot", details: null });
+    }
+    arrivals.splice(arrivals.indexOf(arrival), 1);
+    return response(204).empty();
+  }),
+
+  http.delete("/api/v1/courier/van-arrivals/{arrival_id}/parcels/{parcel_id}", ({ params, response }) => {
+    const arrival = arrivals.find((a) => a.id === params.arrival_id);
+    if (!arrival) return response(404).json(notFound("Van arrival"));
+    const parcel = arrival.parcels.find((p) => p.id === params.parcel_id);
+    if (!parcel) return response(404).json(notFound("Parcel"));
+    if (arrival.status === "arrived") {
+      return response(409).json({ code: "already_arrived", message: "Parcels can only be removed before the van arrives", details: null });
+    }
+    arrival.parcels.splice(arrival.parcels.indexOf(parcel), 1);
+    arrival.parcel_count = arrival.parcels.length;
+    return response(204).empty();
+  }),
 ];
