@@ -86,6 +86,7 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 
 | Method | Path | Summary | Auth | Success | Errors | Requirements |
 |---|---|---|---|---|---|---|
+| GET | `/admin/system` | Deployment info: environment, robot/planner/email modes, database | bearer | 200 | 401, 403, 422 | AD-4, AD-5 |
 | GET | `/admin/customers` | Customers with building and parcel counts | bearer | 200 | 401, 403, 422 | AD-2 |
 | GET | `/admin/customers/{customer_id}` | Customer with building, parcels and time windows | bearer | 200 | 401, 403, 404, 422 | AD-2 |
 | GET | `/admin/buildings` | Buildings with their robot destination mapping | bearer | 200 | 401, 403, 422 | AD-2, AD-4 |
@@ -136,13 +137,14 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | AD-1 | Parcel monitoring | `GET /admin/parcels`<br>`GET /admin/parcels/{parcel_id}`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/stream` |
 | AD-2 | Customer monitoring | `GET /admin/customers`<br>`GET /admin/customers/{customer_id}`<br>`GET /admin/buildings`<br>`POST /admin/buildings`<br>`GET /admin/buildings/{building_id}`<br>`PATCH /admin/buildings/{building_id}`<br>`DELETE /admin/buildings/{building_id}` |
 | AD-3 | Energy (EMS) monitoring | `GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/charge`<br>`GET /admin/energy`<br>`PUT /admin/energy/settings` |
-| AD-4 | Fleet monitoring | `GET /admin/buildings`<br>`PATCH /admin/buildings/{building_id}`<br>`GET /admin/robots`<br>`GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/stop`<br>`POST /admin/robots/{robot_id}/charge`<br>`POST /admin/robots/{robot_id}/say`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/destinations`<br>`POST /admin/destinations/sync`<br>`GET /config/map`<br>`GET /admin/stream` |
-| AD-5 | Planning monitoring | `GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/planning/status`<br>`GET /admin/planning/runs`<br>`GET /admin/planning/runs/{run_id}`<br>`POST /admin/planning/trigger`<br>`GET /admin/planning/kpis`<br>`GET /admin/stream` |
+| AD-4 | Fleet monitoring | `GET /admin/system`<br>`GET /admin/buildings`<br>`PATCH /admin/buildings/{building_id}`<br>`GET /admin/robots`<br>`GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/stop`<br>`POST /admin/robots/{robot_id}/charge`<br>`POST /admin/robots/{robot_id}/say`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/destinations`<br>`POST /admin/destinations/sync`<br>`GET /config/map`<br>`GET /admin/stream` |
+| AD-5 | Planning monitoring | `GET /admin/system`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/planning/status`<br>`GET /admin/planning/runs`<br>`GET /admin/planning/runs/{run_id}`<br>`POST /admin/planning/trigger`<br>`GET /admin/planning/kpis`<br>`GET /admin/stream` |
 
 ## Additions beyond the outline §4 table
 
 | Method | Path | Why |
 |---|---|---|
+| GET | `/admin/system` | Moved out of the public /health (P1) |
 | PATCH | `/me` | Building selection and the per-user email notification switch |
 | POST | `/auth/stream-token` | EventSource cannot send an Authorization header (frontend skill) |
 | GET | `/buildings` | Customers pick their building at sign-up (Q22) |

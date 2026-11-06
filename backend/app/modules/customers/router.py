@@ -3,8 +3,10 @@ from uuid import UUID
 from fastapi import APIRouter, status
 
 from app.core.api import PUBLIC, reqs
+from app.core.db import SessionDep
 from app.core.errors import error_responses, not_implemented
 from app.core.pagination import Page, PageDep
+from app.modules.customers import service
 from app.modules.customers.schemas import (
     AdminCustomerDetailOut,
     AdminCustomerOut,
@@ -30,8 +32,11 @@ admin_buildings_router = role_router(Role.admin, prefix="/admin/buildings", tag=
     summary="Delivery buildings (for registration and profile)",
     openapi_extra=reqs(added="Customers pick their building at sign-up (Q22)"),
 )
-async def list_buildings() -> list[BuildingOut]:
-    raise not_implemented("2")
+async def list_buildings(session: SessionDep) -> list[BuildingOut]:
+    return [
+        BuildingOut(id=b.id, name=b.name, campus_x=b.campus_x, campus_y=b.campus_y)
+        for b in await service.list_buildings(session)
+    ]
 
 
 @customer_router.get(

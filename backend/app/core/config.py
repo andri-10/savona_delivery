@@ -33,6 +33,16 @@ class Settings(BaseSettings):
     jwt_secret: SecretStr = SecretStr("")
     access_token_minutes: int = 15
     refresh_token_days: int = 7
+    refresh_reuse_grace_seconds: int = 10
+    stream_token_seconds: int = 60
+    cookie_secure: bool | None = None  # None = secure in prod only
+    verify_code_hours: int = 24
+    reset_code_minutes: int = 30
+    code_max_attempts: int = 5
+    auth_window_minutes: int = 15
+    login_max_failures_per_email: int = 5
+    login_max_failures_per_ip: int = 20
+    reset_max_requests_per_email: int = 3
     fernet_key: SecretStr = SecretStr("")
     cors_origins: str = "http://localhost:5173"
 
@@ -41,6 +51,9 @@ class Settings(BaseSettings):
     smtp_host: str = "localhost"
     smtp_port: int = 1025
     smtp_from: str = "no-reply@savona-delivery.local"
+    smtp_user: str | None = None
+    smtp_password: SecretStr = SecretStr("")
+    smtp_starttls: bool = False
 
     # robots
     robot_mode: Literal["fake", "lan", "cloud"] = "fake"
@@ -63,7 +76,13 @@ class Settings(BaseSettings):
     # energy
     energy_provider: Literal["static"] = "static"
 
-    @field_validator("test_database_url", "tactile_access_code_field", mode="before")
+    @field_validator(
+        "test_database_url",
+        "tactile_access_code_field",
+        "smtp_user",
+        "cookie_secure",
+        mode="before",
+    )
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         # `KEY=` in .env means "not configured", not "configured as empty string".
@@ -98,6 +117,10 @@ class Settings(BaseSettings):
         return self
 
     @property
+    def secure_cookies(self) -> bool:
+        return self.cookie_secure if self.cookie_secure is not None else self.app_env == "prod"
+
+    @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
@@ -106,6 +129,7 @@ class Settings(BaseSettings):
         secrets = [
             self.jwt_secret,
             self.fernet_key,
+            self.smtp_password,
             self.tactile_token_tr3_1,
             self.tactile_token_tr3_2,
             self.tactile_token_tr4_1,

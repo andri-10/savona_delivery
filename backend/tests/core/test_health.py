@@ -14,8 +14,7 @@ async def test_health_is_ok_when_database_is_reachable(client: AsyncClient) -> N
     body = res.json()
     assert body["status"] == "ok"
     assert body["database"] == "ok"
-    assert body["environment"] == "test"
-    assert body["robot_mode"] == "fake"
+    assert set(body) == {"status", "database", "version", "time"}
     assert body["time"].endswith("Z") or body["time"].endswith("+00:00")
 
 

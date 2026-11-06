@@ -178,6 +178,20 @@ export const adminHandlers = [
     return response(200).json(energySettings);
   }),
 
+  // ---- deployment info (admin-only since the /health contract change)
+  http.get("/api/v1/admin/system", ({ response }) =>
+    response(200).json({
+      version: "0.1.0-mock",
+      environment: "dev",
+      database: "ok",
+      robot_mode: "fake",
+      planner_mode: "reference",
+      notify_email: "smtp",
+      energy_provider: "static",
+      time: new Date().toISOString(),
+    }),
+  ),
+
   // ---- planning (AD-5)
   http.get("/api/v1/admin/planning/status", ({ response }) =>
     response(200).json({

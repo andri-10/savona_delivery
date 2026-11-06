@@ -57,8 +57,6 @@ function SystemStatusCard() {
             </dd>
             <dt className="text-muted-foreground">Database</dt>
             <dd>{health.data.database === "ok" ? "Connected" : "Down"}</dd>
-            <dt className="text-muted-foreground">Robots</dt>
-            <dd>{health.data.robot_mode === "fake" ? "Simulated" : health.data.robot_mode}</dd>
             <dt className="text-muted-foreground">Version</dt>
             <dd>{health.data.version}</dd>
             <dt className="text-muted-foreground">Checked</dt>

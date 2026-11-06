@@ -3,11 +3,14 @@ and one rolled-back transaction per test."""
 
 import asyncio
 import os
+import re
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
@@ -38,11 +41,34 @@ os.environ.update(
     PLANNER_MODE="reference",
     PLANNER_URL="http://planner.invalid",
     NOTIFY_EMAIL="off",
+    SMTP_HOST="smtp.invalid",
+    JWT_SECRET="test-only-jwt-secret-0123456789abcdef0123456789",
+    COOKIE_SECURE="false",
 )
 get_settings.cache_clear()
 
+from app.adapters.notify.base import EmailMessage  # noqa: E402
+from app.adapters.notify.factory import get_notifier  # noqa: E402
+from app.core.clock import FixedClock, reset_clock, set_clock  # noqa: E402
 from app.core.db import dispose_engine, get_session  # noqa: E402
 from app.main import create_app  # noqa: E402
+
+FROZEN_NOW = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+
+
+class RecordingNotifier:
+    def __init__(self) -> None:
+        self.sent: list[EmailMessage] = []
+
+    async def send_email(self, message: EmailMessage) -> None:
+        self.sent.append(message)
+
+    def last_code(self, to: str) -> str:
+        """The 6-digit code in the latest email to `to`."""
+        message = next(m for m in reversed(self.sent) if m.to == to)
+        match = re.search(r"\b(\d{6})\b", message.body)
+        assert match, message.body
+        return match.group(1)
 
 
 async def _ensure_database(url: str) -> None:
@@ -95,13 +121,37 @@ async def db_session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
 
 
 @pytest.fixture
-async def client(db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
+def clock() -> Iterator[FixedClock]:
+    fixed = FixedClock(FROZEN_NOW)
+    set_clock(fixed)
+    yield fixed
+    reset_clock()
+
+
+@pytest.fixture
+def mail() -> RecordingNotifier:
+    return RecordingNotifier()
+
+
+@pytest.fixture
+def app(db_session: AsyncSession, mail: RecordingNotifier, clock: FixedClock) -> FastAPI:
     app = create_app()
 
     async def _session_override() -> AsyncIterator[AsyncSession]:
-        yield db_session
-        await db_session.commit()
+        # Same contract as get_session: commit on success, roll back on error (to the savepoint).
+        try:
+            yield db_session
+            await db_session.commit()
+        except BaseException:
+            await db_session.rollback()
+            raise
 
     app.dependency_overrides[get_session] = _session_override
+    app.dependency_overrides[get_notifier] = lambda: mail
+    return app
+
+
+@pytest.fixture
+async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
