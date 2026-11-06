@@ -12,6 +12,16 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done (tests green) · `[!]` blo
 
 **P0 verification (2026-11-06, e2e-verifier + re-run after safety fixes):** backend ruff/format/mypy clean, 25 pytest passed, `alembic check` clean; fake-robot 5 passed; frontend lint/typecheck clean, 4 vitest passed, build ok; `gen:api` → no diff; `docker compose up --build` → 8 services up, health ok via :8000 and :8080. E2E scenario and planner schema: from phase 4.
 
+## Phase 0.5 — API contract skeleton (review before P1)
+- [x] Schemas + routes for every outline §4 endpoint (53 operations incl. 8 additions, each with an `x-added` reason): role guards (`require_role`, stream guard), status codes, `Page[T]`, `{code,message,details}` errors, `Idempotency-Key` on courier POSTs, typed SSE event unions. Bodies answer 501 `not_implemented` with `details.phase`.
+- [x] `uv run python -m app.export_openapi` → `docs/openapi.json` + generated `docs/api-contract.md` (per-role tables, requirement coverage, additions); `--check` in CI and in pytest. Frontend `pnpm gen:api:file` builds the client from the file.
+- [x] Typed MSW mocks for all endpoints (`frontend/src/test/mocks/`: auth, courier, customer, admin + shared demo data); `pnpm dev:mock` / `VITE_USE_MOCKS=true`; tests check every operation has a mock; production builds refuse mocks and drop the worker file.
+- [x] `docs/api-contract.md`: endpoint table per role with EV/CO/CU/AD IDs; every brief requirement covered (tested).
+
+**P0.5 verification (2026-11-06):** e2e-verifier: all static checks, tests (backend 78 → 86 after review fixes, fake-robot 5, frontend 7), `export_openapi --check`, `gen:api:file` no diff, contract review a–g PASS. Robot-safety review: no critical; 2 high fixed (stop is synchronous and never refused because of our DB state; charge documented as validated, locked per robot, never retried, `not_supported` on real robots until B3), mediums fixed in the contract (no-store on secrets, typed notification payload without the code, enum abort/alert codes, token-free access logs in uvicorn + nginx, stricter secrets tests). **Not run in this session:** docker (`docker compose up --build`, frontend image build, nginx config) and the MSW worker in a real browser — the session ran in a sandbox without docker or a browser.
+
+**For P1/P2 implementers (from the reviews):** stream tokens are a separate token type with ~60 s TTL (add `STREAM_TOKEN_SECONDS`), streams close after ≤ 15 min and on logout; `PlanningRunOut.error` and robot `error_message` must be sanitized (no URLs/IPs); destinations sync marks vanished rows stale, never deletes rows used by active missions; customer SSE positions only for robots carrying the caller's parcels.
+
 ## Phase 1 — Identity (D10)
 - [ ] User, EmailCode, RefreshToken models + migration
 - [ ] register / verify-email / login / refresh / logout / password reset / `GET /me`
@@ -63,12 +73,15 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done (tests green) · `[!]` blo
 ## Blocker TODOs in code
 | Blocker | File:line | Note |
 |---|---|---|
+| B1 | backend/app/modules/parcels/schemas.py:77 | Access code format `^\d{6}$` (D13); confirm the TR4 keypad format before field tests. |
 | B1 | backend/app/core/config.py:52 | `TACTILE_ACCESS_CODE_FIELD` unset → None; validator rejects core mission keys (`loop_mission`, `destinations`, `mission_type`). P4: locked TR4 missions on real robots must raise `NotSupported` while it is None. |
 
 ## Problems / notes
 - **docker compose `.env` quirk (fixed 2026-11-06):** compose reads `KEY=   # comment` as the value `"# comment"`. `.env.example` now keeps comments for blank values on their own line, and Settings treats `#…` values as unset. Existing `.env` files still have the old `TACTILE_ACCESS_CODE_FIELD=   # blocker B1…` line: harmless now, but worth moving the comment.
+- **Tests checked zero routes (fixed 2026-11-06):** in FastAPI 0.16x `app.routes` holds lazily included routers, so the P0 route-guard test iterated no `APIRoute`s and passed vacuously. Tests now flatten with `fastapi.routing.iter_route_contexts`, assert the route count equals the OpenAPI operation count, and have a negative test.
+- **Session environment (2026-11-06, P0.5):** this session ran in a sandbox (VS Code Flatpak) without `docker`; pnpm resolved a different store than `node_modules` was installed with (`pnpm add ... --store-dir ~/.local/share/pnpm/store` worked). Re-run the docker checks on the host.
 - **Open from the P0 safety review (decide later):**
   - (P3/P5) compose takes `ROBOT_MODE` from `.env`, so a `.env` left on `lan` after a field test would make `docker compose up` talk to real robots. Not pinned to `fake` because the definition of done requires switching modes with `.env` only. Proposal for P5: a separate `docker-compose.real.yml`, and robots config pointing at `fake-robot-N:18080` by default.
   - (P3/P4) the log redaction only knows env secrets; add `register_secret()` for DB-stored robot tokens; never log TR4 access codes.
-  - (P1) `/api/v1/health` is public and shows `environment`/`robot_mode`/`planner_mode`; move those to an admin endpoint once auth exists.
+  - (P1) `/api/v1/health` is public and shows `environment`/`robot_mode`/`planner_mode`; move those to an admin endpoint once auth exists (also flagged by the P0.5 verifier).
   - (P3) backend status parser must accept an empty/unknown `last_mission_type` (the fake returns `""` when idle; the real idle value is unknown, B8).
