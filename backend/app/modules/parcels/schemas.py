@@ -72,8 +72,13 @@ class CustomerParcelDetailOut(CustomerParcelOut):
 
 class AccessCodeOut(BaseModel):
     parcel_id: UUID
-    code: str = Field(pattern=r"^\d{6}$")
-    expires_at: datetime | None = Field(description="The code expires when the mission ends")
+    code: str = Field(
+        pattern=r"^\d{6}$",
+        description="6 digits (D13). TODO(B1): confirm the TR4 keypad format before field tests",
+    )
+    expires_at: datetime | None = Field(
+        description="Expires at delivery or when the mission ends, whichever is first"
+    )
 
 
 class AdminParcelOut(BaseModel):

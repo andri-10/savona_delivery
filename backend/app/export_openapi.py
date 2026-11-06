@@ -60,15 +60,21 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 - Errors: always `{"code", "message", "details"}`. `401 unauthorized`, `403 forbidden`,
   `404 not_found` (also for objects owned by someone else), `409` state conflicts,
   `422 validation_error` (`details` = list of `{loc, msg, type}`), `429` rate limit.
-- Lists: `?page=1&size=20` (size ≤ 100) → `{"items", "total", "page", "size"}`.
+- Lists: `?page=1&size=20` (size ≤ 100) → `{"items", "total", "page", "size"}`. Exception:
+  `GET /buildings` returns a plain array (small public list for the sign-up form).
+- `GET /health` answers 503 with the same `HealthOut` body (not `ErrorOut`) when the database
+  is down, so monitors see which part failed.
 - Auth: `Authorization: Bearer <access token>` (15 min). The refresh token is an httpOnly
   cookie (path `/api/v1/auth`), rotated by `POST /auth/refresh`.
 - SSE (`/customer/stream`, `/admin/stream`): `?token=` from `POST /auth/stream-token`. The SSE
   `event:` equals the payload's `type`; `data:` is the JSON event object.
 - Courier POSTs require an `Idempotency-Key` header; a retry with the same key returns the
   first response.
+- Responses with secrets (tokens, TR4 access code) carry `Cache-Control: no-store`. The access
+  code is returned only by `GET /customer/parcels/{id}/access-code`.
 - Robots never receive anything from these endpoints directly: admin robot actions go through
-  the fleet service (`stop_mission`, `say`, parking mission to charge).
+  the fleet service (`stop_mission`, `say`, a validated parking mission to charge). Nothing is
+  retried automatically; nothing writes to the Tactile cloud.
 """
 
 

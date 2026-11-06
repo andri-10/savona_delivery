@@ -103,5 +103,9 @@ class MeUpdateIn(BaseModel):
 
 
 class StreamTokenOut(BaseModel):
+    """Separate token type (rejected as a Bearer token; access tokens are rejected by the
+    streams). Checked when the stream opens; the server closes streams after at most the
+    access-token lifetime and on logout, and the client reconnects with a fresh token."""
+
     token: str = Field(description="Pass as `?token=` to the SSE endpoint")
-    expires_in: int
+    expires_in: int = Field(description="Seconds until the token can no longer open a stream")

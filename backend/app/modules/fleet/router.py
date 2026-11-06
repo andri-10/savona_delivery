@@ -18,6 +18,7 @@ from app.modules.fleet.schemas import (
     RobotActionOut,
     RobotDetailOut,
     RobotOut,
+    RobotStopOut,
     SayIn,
     TelemetryOut,
 )
@@ -68,14 +69,15 @@ async def get_robot_telemetry(
 
 @robots_router.post(
     "/{robot_id}/stop",
-    response_model=RobotActionOut,
-    status_code=status.HTTP_202_ACCEPTED,
-    responses=error_responses(404, 409, 502),
-    summary="Stop the current mission (robot `stop_mission`)",
-    description="409 when the robot has no mission. Never retried automatically.",
+    response_model=RobotStopOut,
+    responses=error_responses(404, 502),
+    summary="Stop the robot now (robot `stop_mission`), synchronously",
+    description="Always forwarded to the robot, whatever our records say (they can lag behind "
+    "a mission started on the robot or a restart); harmless on an idle robot. 200 only after "
+    "the robot acknowledged; 502 if it did not answer. Never retried automatically.",
     openapi_extra=reqs("AD-4"),
 )
-async def stop_robot(robot_id: UUID) -> RobotActionOut:
+async def stop_robot(robot_id: UUID) -> RobotStopOut:
     raise not_implemented("3")
 
 
@@ -84,9 +86,13 @@ async def stop_robot(robot_id: UUID) -> RobotActionOut:
     response_model=RobotActionOut,
     status_code=status.HTTP_202_ACCEPTED,
     responses=error_responses(404, 409, 502),
-    summary="Send an idle robot to its charging base",
-    description="Parking mission to the robot's charging destination (blocker B3). "
-    "409 unless the robot is IDLE.",
+    summary="Send an idle robot to its charging base (moves the robot)",
+    description="A `parking` mission to the robot's charging destination (blocker B3), "
+    "validated like every mission (planning/validation.py, parking branch: online, healthy, "
+    "own charging destination, `loop_mission` false). The robot is set to GOING_TO_CHARGE "
+    "under a per-robot lock before the call, so a double click cannot send two missions. "
+    "Never retried automatically. 409 `robot_busy` / `robot_offline` / `robot_unhealthy`; "
+    "409 `not_supported` on real robots until B3 is resolved.",
     openapi_extra=reqs("AD-3", "AD-4"),
 )
 async def charge_robot(robot_id: UUID) -> RobotActionOut:
@@ -98,7 +104,7 @@ async def charge_robot(robot_id: UUID) -> RobotActionOut:
     response_model=RobotActionOut,
     status_code=status.HTTP_202_ACCEPTED,
     responses=error_responses(404, 502),
-    summary="Make the robot speak (robot `say`)",
+    summary="Make the robot speak (robot `say`); never retried automatically",
     openapi_extra=reqs("AD-4", added="Admin say action from the feature list"),
 )
 async def say_robot(robot_id: UUID, body: SayIn) -> RobotActionOut:

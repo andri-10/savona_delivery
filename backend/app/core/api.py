@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any
 
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Response
 
 
 class _PublicEndpoint:
@@ -15,6 +15,15 @@ class _PublicEndpoint:
 
 
 PUBLIC = [Depends(_PublicEndpoint())]
+
+
+async def _no_store(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+
+
+# For responses carrying a secret (tokens, TR4 access code): never cached by browsers or proxies.
+NO_STORE = [Depends(_no_store)]
 
 
 def reqs(*ids: str, added: str | None = None) -> dict[str, Any]:
@@ -35,6 +44,7 @@ IdempotencyKey = Annotated[
         min_length=8,
         max_length=128,
         description="Client-generated key (e.g. a UUID). Retrying with the same key returns "
-        "the first response instead of repeating the action (kept 24 h).",
+        "the first response instead of repeating the action (kept 24 h). Reusing a key with a "
+        "different body is 409 `idempotency_conflict`.",
     ),
 ]

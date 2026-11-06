@@ -14,15 +14,21 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 - Errors: always `{"code", "message", "details"}`. `401 unauthorized`, `403 forbidden`,
   `404 not_found` (also for objects owned by someone else), `409` state conflicts,
   `422 validation_error` (`details` = list of `{loc, msg, type}`), `429` rate limit.
-- Lists: `?page=1&size=20` (size ≤ 100) → `{"items", "total", "page", "size"}`.
+- Lists: `?page=1&size=20` (size ≤ 100) → `{"items", "total", "page", "size"}`. Exception:
+  `GET /buildings` returns a plain array (small public list for the sign-up form).
+- `GET /health` answers 503 with the same `HealthOut` body (not `ErrorOut`) when the database
+  is down, so monitors see which part failed.
 - Auth: `Authorization: Bearer <access token>` (15 min). The refresh token is an httpOnly
   cookie (path `/api/v1/auth`), rotated by `POST /auth/refresh`.
 - SSE (`/customer/stream`, `/admin/stream`): `?token=` from `POST /auth/stream-token`. The SSE
   `event:` equals the payload's `type`; `data:` is the JSON event object.
 - Courier POSTs require an `Idempotency-Key` header; a retry with the same key returns the
   first response.
+- Responses with secrets (tokens, TR4 access code) carry `Cache-Control: no-store`. The access
+  code is returned only by `GET /customer/parcels/{id}/access-code`.
 - Robots never receive anything from these endpoints directly: admin robot actions go through
-  the fleet service (`stop_mission`, `say`, parking mission to charge).
+  the fleet service (`stop_mission`, `say`, a validated parking mission to charge). Nothing is
+  retried automatically; nothing writes to the Tactile cloud.
 
 ## Auth and account (all roles)
 
@@ -55,11 +61,11 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 
 | Method | Path | Summary | Auth | Success | Errors | Requirements |
 |---|---|---|---|---|---|---|
-| POST | `/courier/van-arrivals` | Announce an expected van arrival | bearer | 201 | 401, 403, 422 | EV-1, CO-1 |
+| POST | `/courier/van-arrivals` | Announce an expected van arrival | bearer | 201 | 401, 403, 409, 422 | EV-1, CO-1 |
 | GET | `/courier/van-arrivals` | Own arrivals, newest first | bearer | 200 | 401, 403, 422 | CO-1 |
 | GET | `/courier/van-arrivals/{arrival_id}` | Own arrival with its parcels | bearer | 200 | 401, 403, 404, 422 | CO-1, CO-2 |
 | POST | `/courier/van-arrivals/{arrival_id}/arrive` | Confirm the van is at the depot → parcels AT_DEPOT, planning triggered | bearer | 200 | 401, 403, 404, 409, 422 | EV-1, CO-1 |
-| POST | `/courier/van-arrivals/{arrival_id}/parcels` | Bulk add parcels (rows or parsed CSV); duplicates are reported, not re-added | bearer | 201 | 401, 403, 404, 422 | EV-1, CO-2 |
+| POST | `/courier/van-arrivals/{arrival_id}/parcels` | Bulk add parcels (rows or parsed CSV); duplicates are reported, not re-added | bearer | 201 | 401, 403, 404, 409, 422 | EV-1, CO-2 |
 
 ## Customer
 
@@ -90,9 +96,9 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | GET | `/admin/robots` | Fleet: status, battery, speed, position, mission | bearer | 200 | 401, 403, 422 | AD-4 |
 | GET | `/admin/robots/{robot_id}` | Robot detail: health flags, current mission and route | bearer | 200 | 401, 403, 404, 422 | AD-3, AD-4 |
 | GET | `/admin/robots/{robot_id}/telemetry` | Telemetry history for charts (default: last hour) | bearer | 200 | 401, 403, 404, 422 | AD-3, AD-4 |
-| POST | `/admin/robots/{robot_id}/stop` | Stop the current mission (robot `stop_mission`) | bearer | 202 | 401, 403, 404, 409, 422, 502 | AD-4 |
-| POST | `/admin/robots/{robot_id}/charge` | Send an idle robot to its charging base | bearer | 202 | 401, 403, 404, 409, 422, 502 | AD-3, AD-4 |
-| POST | `/admin/robots/{robot_id}/say` | Make the robot speak (robot `say`) | bearer | 202 | 401, 403, 404, 422, 502 | AD-4 |
+| POST | `/admin/robots/{robot_id}/stop` | Stop the robot now (robot `stop_mission`), synchronously | bearer | 200 | 401, 403, 404, 422, 502 | AD-4 |
+| POST | `/admin/robots/{robot_id}/charge` | Send an idle robot to its charging base (moves the robot) | bearer | 202 | 401, 403, 404, 409, 422, 502 | AD-3, AD-4 |
+| POST | `/admin/robots/{robot_id}/say` | Make the robot speak (robot `say`); never retried automatically | bearer | 202 | 401, 403, 404, 422, 502 | AD-4 |
 | GET | `/admin/missions` | Missions, newest first | bearer | 200 | 401, 403, 422 | AD-4, AD-5 |
 | GET | `/admin/missions/{mission_id}` | Mission with stops, shelves, parcels and timestamps | bearer | 200 | 401, 403, 404, 422 | AD-1, AD-4, AD-5 |
 | GET | `/admin/destinations` | Robot destinations (mirror of the Tactile cloud) | bearer | 200 | 401, 403, 422 | AD-4 |
@@ -102,7 +108,7 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | GET | `/admin/planning/status` | Is the planner running, pending triggers, last run | bearer | 200 | 401, 403, 422 | AD-5 |
 | GET | `/admin/planning/runs` | Planning runs, newest first | bearer | 200 | 401, 403, 422 | AD-5 |
 | GET | `/admin/planning/runs/{run_id}` | Run with planner request/response, validation errors and missions | bearer | 200 | 401, 403, 404, 422 | AD-5 |
-| POST | `/admin/planning/trigger` | Queue a manual planning run (debug) | bearer | 202 | 401, 403, 422 | AD-5 |
+| POST | `/admin/planning/trigger` | Queue a manual planning run (may move robots unless dry_run) | bearer | 202 | 401, 403, 422 | AD-5 |
 | GET | `/admin/planning/kpis` | KPIs over a period (default: today) | bearer | 200 | 401, 403, 422 | AD-5 |
 | GET | `/admin/stream` | SSE: parcels, robots, missions, planning runs and alerts | stream token | 200 | 401, 403, 422 | AD-1, AD-4, AD-5 |
 

@@ -24,6 +24,7 @@ router = role_router(Role.courier, prefix="/courier/van-arrivals", tag="courier"
     "",
     response_model=VanArrivalOut,
     status_code=status.HTTP_201_CREATED,
+    responses=error_responses(409),
     summary="Announce an expected van arrival",
     openapi_extra=reqs("EV-1", "CO-1"),
 )
@@ -72,7 +73,7 @@ async def confirm_arrival(arrival_id: UUID, idempotency_key: IdempotencyKey) -> 
     "/{arrival_id}/parcels",
     response_model=ParcelIntakeOut,
     status_code=status.HTTP_201_CREATED,
-    responses=error_responses(404),
+    responses=error_responses(404, 409),
     summary="Bulk add parcels (rows or parsed CSV); duplicates are reported, not re-added",
     openapi_extra=reqs("EV-1", "CO-2"),
 )

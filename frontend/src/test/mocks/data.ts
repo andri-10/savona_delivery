@@ -329,6 +329,8 @@ export function robotDetail(id: string): Schemas["RobotDetailOut"] | undefined {
     wait_remaining_s: null,
     current_mission: mission ? toMission(mission) : null,
     route: mission ? mission.stops.map((s) => point(s.destination_id)) : [],
+    return_destination_name: "DEPOT",
+    charging_destination_name: "CHARGER_1",
   };
 }
 

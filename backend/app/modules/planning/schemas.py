@@ -36,7 +36,7 @@ class PlanningRunOut(BaseModel):
     missions_planned: int
     parcels_assigned: int
     charging_decisions: int
-    error: str | None
+    error: str | None = Field(description="Sanitized summary; never URLs, hosts or tokens")
 
 
 class PlanningRunDetailOut(PlanningRunOut):
@@ -58,6 +58,7 @@ class PlanningStatusOut(BaseModel):
 
 class PlanningTriggerIn(BaseModel):
     reason: str | None = Field(None, max_length=200)
+    dry_run: bool = Field(False, description="Plan and validate, store the run, dispatch nothing")
 
 
 class PlanningTriggerOut(BaseModel):

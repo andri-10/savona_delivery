@@ -1,6 +1,6 @@
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -18,12 +18,21 @@ class NotificationType(StrEnum):
     parcel_failed = "parcel_failed"
 
 
+class NotificationPayload(BaseModel):
+    parcel_id: UUID | None = None
+    robot_id: UUID | None = None
+    mission_id: UUID | None = None
+
+
 class NotificationOut(BaseModel):
+    """Title, body (also used for email) and payload never contain the TR4 access code: they
+    outlive it and email is not owner-authenticated. The UI links to the access-code endpoint."""
+
     id: UUID
     type: NotificationType
     title: str
     body: str
-    payload: dict[str, Any] = Field(description="e.g. {parcel_id}; never contains the code")
+    payload: NotificationPayload
     read_at: datetime | None
     created_at: datetime
 
@@ -39,10 +48,20 @@ class RobotPositionOut(BaseModel):
     ts: datetime
 
 
+class AlertCode(StrEnum):
+    robot_offline = "robot_offline"
+    robot_error = "robot_error"
+    battery_low = "battery_low"
+    dispatch_failed = "dispatch_failed"
+    plan_rejected = "plan_rejected"
+    unmatched_recipient = "unmatched_recipient"
+    retry_limit_reached = "retry_limit_reached"
+
+
 class AlertOut(BaseModel):
     severity: Literal["info", "warning", "critical"]
-    code: str = Field(description="e.g. robot_offline, robot_error, unmatched_recipient")
-    message: str
+    code: AlertCode
+    message: str = Field(description="Fixed text per code; never raw exception text")
     robot_id: UUID | None = None
     parcel_id: UUID | None = None
     at: datetime

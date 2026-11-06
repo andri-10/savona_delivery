@@ -6,8 +6,9 @@ from collections.abc import AsyncIterator
 from uuid import uuid4
 
 import pytest
+from fastapi import APIRouter, FastAPI
 from fastapi.dependencies.models import Dependant
-from fastapi.routing import APIRoute
+from fastapi.routing import RouteContext, iter_route_contexts
 from httpx import ASGITransport, AsyncClient
 
 from app.core.config import REPO_DIR
@@ -41,21 +42,35 @@ async def anon() -> AsyncIterator[AsyncClient]:
         yield ac
 
 
-def test_every_api_route_is_role_guarded_or_explicitly_public() -> None:
-    routes = [r for r in APP.routes if isinstance(r, APIRoute) and r.path.startswith(API_PREFIX)]
-    unmarked = [
-        f"{sorted(r.methods)} {r.path}"
-        for r in routes
-        if not (_marked(r.dependant, "is_role_guard") or _marked(r.dependant, "is_public"))
-    ]
-    both = [
-        r.path
-        for r in routes
-        if _marked(r.dependant, "is_role_guard") and _marked(r.dependant, "is_public")
+def _api_routes(app: FastAPI) -> list[RouteContext]:
+    # app.routes holds lazily included routers; iter_route_contexts flattens them.
+    return [c for c in iter_route_contexts(app.routes) if (c.path or "").startswith(API_PREFIX)]
+
+
+def _unmarked(app: FastAPI) -> list[str]:
+    return [
+        f"{sorted(c.methods or [])} {c.path}"
+        for c in _api_routes(app)
+        if _marked(c.dependant, "is_role_guard") == _marked(c.dependant, "is_public")
     ]
 
-    assert unmarked == []
-    assert both == []
+
+def test_every_api_route_is_role_guarded_or_explicitly_public() -> None:
+    assert len(_api_routes(APP)) == len(OPERATIONS)
+    assert _unmarked(APP) == []
+
+
+def test_guard_check_flags_an_unmarked_route() -> None:
+    app = create_app()
+    extra = APIRouter(prefix=API_PREFIX)
+
+    @extra.get("/forgotten")
+    async def forgotten() -> None:
+        return None
+
+    app.include_router(extra)
+
+    assert _unmarked(app) == [f"['GET'] {API_PREFIX}/forgotten"]
 
 
 @pytest.mark.parametrize(
@@ -163,8 +178,14 @@ _ALLOWED_SECRET_FIELDS = {
     ("TokenOut", "access_token"),
     ("TokenOut", "token_type"),
     ("StreamTokenOut", "token"),
+    ("AccessCodeOut", "code"),
+    ("ErrorOut", "code"),
+    ("AlertOut", "code"),
+    ("CustomerParcelDetailOut", "access_code_available"),
 }
-_FORBIDDEN = re.compile(r"password|secret|hash|pin$|^ip$|ip_address|cloud_token|namespace|fernet")
+_FORBIDDEN = re.compile(
+    r"password|secret|hash|pin$|^ip$|ip_address|cloud_token|namespace|fernet|access_code|door_code"
+)
 
 
 def test_response_schemas_never_expose_secrets() -> None:
@@ -173,12 +194,65 @@ def test_response_schemas_never_expose_secrets() -> None:
         if name.endswith("In") or name in {"LoginIn", "ParcelIntakeRow"}:
             continue
         for field in schema.get("properties", {}):
-            if _FORBIDDEN.search(field) or (
-                "token" in field and (name, field) not in _ALLOWED_SECRET_FIELDS
-            ):
+            suspicious = _FORBIDDEN.search(field) or "token" in field or field == "code"
+            if suspicious and (name, field) not in _ALLOWED_SECRET_FIELDS:
                 leaks.append(f"{name}.{field}")
 
     assert leaks == []
+
+
+def _refs(node: object) -> set[str]:
+    if isinstance(node, dict):
+        found = {node["$ref"].rsplit("/", 1)[1]} if "$ref" in node else set()
+        return found.union(*(_refs(v) for v in node.values()))
+    if isinstance(node, list):
+        return set().union(*(_refs(v) for v in node))
+    return set()
+
+
+def _closure(names: set[str]) -> set[str]:
+    schemas = SPEC["components"]["schemas"]
+    seen: set[str] = set()
+    todo = list(names)
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo.extend(_refs(schemas[name]))
+    return seen
+
+
+def test_access_code_is_returned_by_exactly_one_endpoint() -> None:
+    returning = [
+        f"{m} {p}"
+        for m, p, op in OPERATIONS
+        if "AccessCodeOut" in _closure(_refs(op.get("responses", {})))
+    ]
+
+    assert returning == [f"GET {API_PREFIX}/customer/parcels/{{parcel_id}}/access-code"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"{API_PREFIX}/customer/parcels/{{parcel_id}}/access-code",
+        f"{API_PREFIX}/auth/login",
+        f"{API_PREFIX}/auth/refresh",
+        f"{API_PREFIX}/auth/stream-token",
+    ],
+)
+def test_secret_responses_are_never_cached(path: str) -> None:
+    route = next(c for c in _api_routes(APP) if c.path == path)
+    calls = [getattr(d.call, "__name__", "") for d in route.dependant.dependencies]
+
+    assert "_no_store" in calls
+
+
+async def test_stop_is_never_refused_because_of_our_own_records() -> None:
+    op = SPEC["paths"][f"{API_PREFIX}/admin/robots/{{robot_id}}/stop"]["post"]
+
+    assert "409" not in op["responses"]
+    assert "200" in op["responses"]
 
 
 def test_committed_contract_files_are_up_to_date() -> None:

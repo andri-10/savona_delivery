@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Response, status
 
-from app.core.api import PUBLIC, reqs
+from app.core.api import NO_STORE, PUBLIC, reqs
 from app.core.errors import error_responses, not_implemented
 from app.modules.identity.deps import ALL_ROLES, role_router
 from app.modules.identity.schemas import (
@@ -57,6 +57,7 @@ async def verify_email(body: VerifyEmailIn) -> None:
 @public_router.post(
     "/login",
     response_model=TokenOut,
+    dependencies=NO_STORE,
     responses=error_responses(401, 403, 429),
     summary="Access token in the body, refresh token as httpOnly cookie",
     description="403 `email_not_verified` until the email is confirmed. Rate limited per "
@@ -70,6 +71,7 @@ async def login(body: LoginIn) -> TokenOut:
 @public_router.post(
     "/refresh",
     response_model=TokenOut,
+    dependencies=NO_STORE,
     responses=error_responses(401),
     summary="Rotate the refresh cookie and return a new access token",
     openapi_extra=reqs(),
@@ -135,6 +137,7 @@ async def update_me(body: MeUpdateIn) -> MeOut:
 @account_router.post(
     "/auth/stream-token",
     response_model=StreamTokenOut,
+    dependencies=NO_STORE,
     summary="Short-lived token for the SSE endpoints",
     openapi_extra=reqs(added="EventSource cannot send an Authorization header (frontend skill)"),
 )

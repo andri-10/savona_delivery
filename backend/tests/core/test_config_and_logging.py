@@ -5,7 +5,7 @@ from cryptography.fernet import Fernet
 from pydantic import SecretStr, ValidationError
 
 from app.core.config import Settings
-from app.core.logging import RedactingFormatter
+from app.core.logging import QueryTokenFilter, RedactingFormatter
 
 
 def test_cors_origins_are_split_on_commas() -> None:
@@ -91,3 +91,20 @@ def test_log_formatter_redacts_secret_values_in_tracebacks() -> None:
 
     assert "tok-123456" not in text
     assert "access_token=***" in text
+
+
+def test_access_log_hides_stream_tokens() -> None:
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:5000", "GET", "/api/v1/customer/stream?token=eyJabc.def&x=1", "1.1", 200),
+        None,
+    )
+
+    QueryTokenFilter().filter(record)
+
+    assert "eyJabc" not in record.getMessage()
+    assert "token=***&x=1" in record.getMessage()

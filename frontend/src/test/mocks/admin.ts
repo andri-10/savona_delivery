@@ -123,13 +123,18 @@ export const adminHandlers = [
       ? response(200).json(telemetry(params.robot_id))
       : response(404).json(notFound("Robot")),
   ),
+  // Stop is always forwarded to the robot (never refused because of our records).
   http.post("/api/v1/admin/robots/{robot_id}/stop", ({ params, response }) => {
     const r = robots.find((x) => x.id === params.robot_id);
     if (!r) return response(404).json(notFound("Robot"));
-    if (!r.current_mission_id) {
-      return response(409).json({ code: "no_active_mission", message: `${r.name} has no mission to stop`, details: null });
+    if (r.state === "OFFLINE") {
+      return response(502).json({ code: "robot_unreachable", message: `${r.name} did not answer`, details: null });
     }
-    return response(202).json(accepted(r.id, "stop"));
+    return response(200).json({
+      robot_id: r.id,
+      acknowledged_at: new Date().toISOString(),
+      had_active_mission: r.current_mission_id !== null,
+    });
   }),
   http.post("/api/v1/admin/robots/{robot_id}/charge", ({ params, response }) => {
     const r = robots.find((x) => x.id === params.robot_id);
@@ -162,7 +167,7 @@ export const adminHandlers = [
     return response(200).json(paginate(destinations.filter((d) => !kind || d.kind === kind), request.url));
   }),
   http.post("/api/v1/admin/destinations/sync", ({ response }) =>
-    response(200).json({ created: 0, updated: 1, unchanged: destinations.length - 1, synced_at: new Date().toISOString() }),
+    response(200).json({ created: 0, updated: 1, unchanged: destinations.length - 1, stale: 0, synced_at: new Date().toISOString() }),
   ),
 
   // ---- energy (AD-3)

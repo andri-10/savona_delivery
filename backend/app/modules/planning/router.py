@@ -59,7 +59,9 @@ async def get_planning_run(run_id: UUID) -> PlanningRunDetailOut:
     "/trigger",
     response_model=PlanningTriggerOut,
     status_code=status.HTTP_202_ACCEPTED,
-    summary="Queue a manual planning run (debug)",
+    summary="Queue a manual planning run (may move robots unless dry_run)",
+    description="Same pipeline as event-triggered runs: every mission is validated before "
+    "dispatch. `dry_run` stores the run without dispatching.",
     openapi_extra=reqs("AD-5"),
 )
 async def trigger_planning(body: PlanningTriggerIn) -> PlanningTriggerOut:

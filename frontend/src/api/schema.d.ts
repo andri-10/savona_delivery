@@ -405,7 +405,7 @@ export interface paths {
         };
         /**
          * TR4 door code: owner only, only after the robot departed
-         * @description 404 for other customers' parcels, open-shelf parcels, before `MissionStarted` and after the mission ended, so the response never reveals whether a code exists.
+         * @description 404 for other customers' parcels, open-shelf parcels, before `MissionStarted`, and after delivery or the end of the mission (whichever is first), so the response never reveals whether a code exists. Sent with `Cache-Control: no-store`. This is the only endpoint that returns the code (not in notifications, emails, streams or admin views).
          */
         get: operations["customer_get_access_code"];
         put?: never;
@@ -511,8 +511,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Stop the current mission (robot `stop_mission`)
-         * @description 409 when the robot has no mission. Never retried automatically.
+         * Stop the robot now (robot `stop_mission`), synchronously
+         * @description Always forwarded to the robot, whatever our records say (they can lag behind a mission started on the robot or a restart); harmless on an idle robot. 200 only after the robot acknowledged; 502 if it did not answer. Never retried automatically.
          */
         post: operations["admin_stop_robot"];
         delete?: never;
@@ -531,8 +531,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Send an idle robot to its charging base
-         * @description Parking mission to the robot's charging destination (blocker B3). 409 unless the robot is IDLE.
+         * Send an idle robot to its charging base (moves the robot)
+         * @description A `parking` mission to the robot's charging destination (blocker B3), validated like every mission (planning/validation.py, parking branch: online, healthy, own charging destination, `loop_mission` false). The robot is set to GOING_TO_CHARGE under a per-robot lock before the call, so a double click cannot send two missions. Never retried automatically. 409 `robot_busy` / `robot_offline` / `robot_unhealthy`; 409 `not_supported` on real robots until B3 is resolved.
          */
         post: operations["admin_charge_robot"];
         delete?: never;
@@ -550,7 +550,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Make the robot speak (robot `say`) */
+        /** Make the robot speak (robot `say`); never retried automatically */
         post: operations["admin_say_robot"];
         delete?: never;
         options?: never;
@@ -737,7 +737,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Queue a manual planning run (debug) */
+        /**
+         * Queue a manual planning run (may move robots unless dry_run)
+         * @description Same pipeline as event-triggered runs: every mission is validated before dispatch. `dry_run` stores the run without dispatching.
+         */
         post: operations["admin_trigger_planning"];
         delete?: never;
         options?: never;
@@ -803,7 +806,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** SSE: own parcel updates, assigned robot positions, new notifications */
+        /**
+         * SSE: own parcel updates, assigned robot positions, new notifications
+         * @description Robot positions only for robots carrying the caller's parcels while OUT_FOR_DELIVERY. Supports `Last-Event-ID`. Closed by the server after at most 15 min; reconnect with a fresh stream token.
+         */
         get: operations["customer_stream"];
         put?: never;
         post?: never;
@@ -834,6 +840,12 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AbortReason
+         * @description Fixed reasons only: free text could carry robot URLs/IPs from exception messages.
+         * @enum {string}
+         */
+        AbortReason: "stopped_by_admin" | "stopped_on_robot" | "dispatch_failed" | "robot_error" | "robot_offline" | "unknown";
         /** AccessCodeOut */
         AccessCodeOut: {
             /**
@@ -841,11 +853,14 @@ export interface components {
              * Format: uuid
              */
             parcel_id: string;
-            /** Code */
+            /**
+             * Code
+             * @description 6 digits (D13). TODO(B1): confirm the TR4 keypad format before field tests
+             */
             code: string;
             /**
              * Expires At
-             * @description The code expires when the mission ends
+             * @description Expires at delivery or when the mission ends, whichever is first
              */
             expires_at: string | null;
         };
@@ -1031,6 +1046,11 @@ export interface components {
             type: "admin.parcel.updated";
             parcel: components["schemas"]["AdminParcelOut"];
         };
+        /**
+         * AlertCode
+         * @enum {string}
+         */
+        AlertCode: "robot_offline" | "robot_error" | "battery_low" | "dispatch_failed" | "plan_rejected" | "unmatched_recipient" | "retry_limit_reached";
         /** AlertEvent */
         AlertEvent: {
             /**
@@ -1047,12 +1067,11 @@ export interface components {
              * @enum {string}
              */
             severity: "info" | "warning" | "critical";
+            code: components["schemas"]["AlertCode"];
             /**
-             * Code
-             * @description e.g. robot_offline, robot_error, unmatched_recipient
+             * Message
+             * @description Fixed text per code; never raw exception text
              */
-            code: string;
-            /** Message */
             message: string;
             /** Robot Id */
             robot_id?: string | null;
@@ -1298,7 +1317,12 @@ export interface components {
              */
             synced_at: string | null;
         };
-        /** DestinationSyncOut */
+        /**
+         * DestinationSyncOut
+         * @description A pull only: nothing is ever written to the Tactile cloud. `kind` and the building
+         *     mapping are local. Rows that vanished upstream are marked stale, never deleted while a
+         *     planned or running mission uses them.
+         */
         DestinationSyncOut: {
             /** Created */
             created: number;
@@ -1306,6 +1330,11 @@ export interface components {
             updated: number;
             /** Unchanged */
             unchanged: number;
+            /**
+             * Stale
+             * @description Destinations no longer in the cloud (kept, marked stale)
+             */
+            stale: number;
             /**
              * Synced At
              * Format: date-time
@@ -1536,7 +1565,10 @@ export interface components {
          * @description Calibration for Leaflet CRS.Simple: robot meters → image pixels.
          */
         MapConfigOut: {
-            /** Image Url */
+            /**
+             * Image Url
+             * @description Same-origin backend path; never a robot or Tactile cloud URL
+             */
             image_url: string | null;
             /** Width Px */
             width_px: number;
@@ -1638,8 +1670,7 @@ export interface components {
             finished_at: string | null;
             /** Stops */
             stops: components["schemas"]["MissionStopOut"][];
-            /** Aborted Reason */
-            aborted_reason: string | null;
+            aborted_reason: components["schemas"]["AbortReason"] | null;
         };
         /** MissionOut */
         MissionOut: {
@@ -1733,7 +1764,11 @@ export interface components {
             type: "notification.created";
             notification: components["schemas"]["NotificationOut"];
         };
-        /** NotificationOut */
+        /**
+         * NotificationOut
+         * @description Title, body (also used for email) and payload never contain the TR4 access code: they
+         *     outlive it and email is not owner-authenticated. The UI links to the access-code endpoint.
+         */
         NotificationOut: {
             /**
              * Id
@@ -1745,13 +1780,7 @@ export interface components {
             title: string;
             /** Body */
             body: string;
-            /**
-             * Payload
-             * @description e.g. {parcel_id}; never contains the code
-             */
-            payload: {
-                [key: string]: unknown;
-            };
+            payload: components["schemas"]["NotificationPayload"];
             /** Read At */
             read_at: string | null;
             /**
@@ -1759,6 +1788,15 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** NotificationPayload */
+        NotificationPayload: {
+            /** Parcel Id */
+            parcel_id?: string | null;
+            /** Robot Id */
+            robot_id?: string | null;
+            /** Mission Id */
+            mission_id?: string | null;
         };
         /**
          * NotificationType
@@ -2000,7 +2038,10 @@ export interface components {
             parcels_assigned: number;
             /** Charging Decisions */
             charging_decisions: number;
-            /** Error */
+            /**
+             * Error
+             * @description Sanitized summary; never URLs, hosts or tokens
+             */
             error: string | null;
             /**
              * Request
@@ -2061,7 +2102,10 @@ export interface components {
             parcels_assigned: number;
             /** Charging Decisions */
             charging_decisions: number;
-            /** Error */
+            /**
+             * Error
+             * @description Sanitized summary; never URLs, hosts or tokens
+             */
             error: string | null;
         };
         /**
@@ -2101,6 +2145,12 @@ export interface components {
         PlanningTriggerIn: {
             /** Reason */
             reason?: string | null;
+            /**
+             * Dry Run
+             * @description Plan and validate, store the run, dispatch nothing
+             * @default false
+             */
+            dry_run: boolean;
         };
         /** PlanningTriggerOut */
         PlanningTriggerOut: {
@@ -2173,7 +2223,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "stop" | "charge" | "say";
+            action: "charge" | "say";
             /**
              * Accepted At
              * Format: date-time
@@ -2250,6 +2300,16 @@ export interface components {
              * @description Destinations of the current mission, in order
              */
             route: components["schemas"]["PointOut"][];
+            /**
+             * Return Destination Name
+             * @description Where missions end (depot)
+             */
+            return_destination_name: string | null;
+            /**
+             * Charging Destination Name
+             * @description Target of the Charge action
+             */
+            charging_destination_name: string | null;
         };
         /**
          * RobotHealthOut
@@ -2385,6 +2445,25 @@ export interface components {
          * @enum {string}
          */
         RobotState: "OFFLINE" | "IDLE" | "DELIVERING" | "RETURNING" | "GOING_TO_CHARGE" | "CHARGING" | "ERROR";
+        /** RobotStopOut */
+        RobotStopOut: {
+            /**
+             * Robot Id
+             * Format: uuid
+             */
+            robot_id: string;
+            /**
+             * Acknowledged At
+             * Format: date-time
+             * @description When the robot answered `stop_mission`
+             */
+            acknowledged_at: string;
+            /**
+             * Had Active Mission
+             * @description Whether our records showed a mission
+             */
+            had_active_mission: boolean;
+        };
         /** RobotUpdatedEvent */
         RobotUpdatedEvent: {
             /**
@@ -2415,14 +2494,22 @@ export interface components {
          * @enum {string}
          */
         StopOutcome: "PENDING" | "CONFIRMED" | "TIMED_OUT";
-        /** StreamTokenOut */
+        /**
+         * StreamTokenOut
+         * @description Separate token type (rejected as a Bearer token; access tokens are rejected by the
+         *     streams). Checked when the stream opens; the server closes streams after at most the
+         *     access-token lifetime and on logout, and the client reconnects with a fresh token.
+         */
         StreamTokenOut: {
             /**
              * Token
              * @description Pass as `?token=` to the SSE endpoint
              */
             token: string;
-            /** Expires In */
+            /**
+             * Expires In
+             * @description Seconds until the token can no longer open a stream
+             */
             expires_in: number;
         };
         /** TelemetryOut */
@@ -4143,7 +4230,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h). */
+                /** @description Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h). Reusing a key with a different body is 409 `idempotency_conflict`. */
                 "Idempotency-Key": string;
             };
             path?: never;
@@ -4175,6 +4262,15 @@ export interface operations {
             };
             /** @description Authenticated, but this role may not use the endpoint */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4291,7 +4387,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h). */
+                /** @description Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h). Reusing a key with a different body is 409 `idempotency_conflict`. */
                 "Idempotency-Key": string;
             };
             path: {
@@ -4379,7 +4475,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h). */
+                /** @description Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h). Reusing a key with a different body is 409 `idempotency_conflict`. */
                 "Idempotency-Key": string;
             };
             path: {
@@ -4422,6 +4518,15 @@ export interface operations {
             };
             /** @description Not found (also returned for objects that belong to someone else) */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5070,12 +5175,12 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
-            202: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RobotActionOut"];
+                    "application/json": components["schemas"]["RobotStopOut"];
                 };
             };
             /** @description Missing, invalid or expired credentials */
@@ -5098,15 +5203,6 @@ export interface operations {
             };
             /** @description Not found (also returned for objects that belong to someone else) */
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorOut"];
-                };
-            };
-            /** @description Conflicts with the current state of the resource */
-            409: {
                 headers: {
                     [name: string]: unknown;
                 };

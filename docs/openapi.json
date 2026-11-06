@@ -1831,10 +1831,10 @@
               "type": "string",
               "minLength": 8,
               "maxLength": 128,
-              "description": "Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h).",
+              "description": "Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h). Reusing a key with a different body is 409 `idempotency_conflict`.",
               "title": "Idempotency-Key"
             },
-            "description": "Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h)."
+            "description": "Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h). Reusing a key with a different body is 409 `idempotency_conflict`."
           }
         ],
         "requestBody": {
@@ -1900,6 +1900,16 @@
           },
           "403": {
             "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
             "content": {
               "application/json": {
                 "schema": {
@@ -2172,10 +2182,10 @@
               "type": "string",
               "minLength": 8,
               "maxLength": 128,
-              "description": "Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h).",
+              "description": "Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h). Reusing a key with a different body is 409 `idempotency_conflict`.",
               "title": "Idempotency-Key"
             },
-            "description": "Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h)."
+            "description": "Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h). Reusing a key with a different body is 409 `idempotency_conflict`."
           }
         ],
         "responses": {
@@ -2297,10 +2307,10 @@
               "type": "string",
               "minLength": 8,
               "maxLength": 128,
-              "description": "Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h).",
+              "description": "Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h). Reusing a key with a different body is 409 `idempotency_conflict`.",
               "title": "Idempotency-Key"
             },
-            "description": "Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h)."
+            "description": "Client-generated key (e.g. a UUID). Retrying with the same key returns the first response instead of repeating the action (kept 24 h). Reusing a key with a different body is 409 `idempotency_conflict`."
           }
         ],
         "requestBody": {
@@ -2376,6 +2386,16 @@
           },
           "404": {
             "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
             "content": {
               "application/json": {
                 "schema": {
@@ -2626,7 +2646,7 @@
           "customer"
         ],
         "summary": "TR4 door code: owner only, only after the robot departed",
-        "description": "404 for other customers' parcels, open-shelf parcels, before `MissionStarted` and after the mission ended, so the response never reveals whether a code exists.",
+        "description": "404 for other customers' parcels, open-shelf parcels, before `MissionStarted`, and after delivery or the end of the mission (whichever is first), so the response never reveals whether a code exists. Sent with `Cache-Control: no-store`. This is the only endpoint that returns the code (not in notifications, emails, streams or admin views).",
         "operationId": "customer_get_access_code",
         "security": [
           {
@@ -3371,8 +3391,8 @@
         "tags": [
           "admin"
         ],
-        "summary": "Stop the current mission (robot `stop_mission`)",
-        "description": "409 when the robot has no mission. Never retried automatically.",
+        "summary": "Stop the robot now (robot `stop_mission`), synchronously",
+        "description": "Always forwarded to the robot, whatever our records say (they can lag behind a mission started on the robot or a restart); harmless on an idle robot. 200 only after the robot acknowledged; 502 if it did not answer. Never retried automatically.",
         "operationId": "admin_stop_robot",
         "security": [
           {
@@ -3392,12 +3412,12 @@
           }
         ],
         "responses": {
-          "202": {
+          "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RobotActionOut"
+                  "$ref": "#/components/schemas/RobotStopOut"
                 }
               }
             }
@@ -3462,16 +3482,6 @@
               }
             }
           },
-          "409": {
-            "description": "Conflicts with the current state of the resource",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorOut"
-                }
-              }
-            }
-          },
           "502": {
             "description": "Upstream service (Tactile cloud, planner) unavailable",
             "content": {
@@ -3493,8 +3503,8 @@
         "tags": [
           "admin"
         ],
-        "summary": "Send an idle robot to its charging base",
-        "description": "Parking mission to the robot's charging destination (blocker B3). 409 unless the robot is IDLE.",
+        "summary": "Send an idle robot to its charging base (moves the robot)",
+        "description": "A `parking` mission to the robot's charging destination (blocker B3), validated like every mission (planning/validation.py, parking branch: online, healthy, own charging destination, `loop_mission` false). The robot is set to GOING_TO_CHARGE under a per-robot lock before the call, so a double click cannot send two missions. Never retried automatically. 409 `robot_busy` / `robot_offline` / `robot_unhealthy`; 409 `not_supported` on real robots until B3 is resolved.",
         "operationId": "admin_charge_robot",
         "security": [
           {
@@ -3616,7 +3626,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Make the robot speak (robot `say`)",
+        "summary": "Make the robot speak (robot `say`); never retried automatically",
         "operationId": "admin_say_robot",
         "security": [
           {
@@ -4754,7 +4764,8 @@
         "tags": [
           "admin"
         ],
-        "summary": "Queue a manual planning run (debug)",
+        "summary": "Queue a manual planning run (may move robots unless dry_run)",
+        "description": "Same pipeline as event-triggered runs: every mission is validated before dispatch. `dry_run` stores the run without dispatching.",
         "operationId": "admin_trigger_planning",
         "requestBody": {
           "content": {
@@ -5173,6 +5184,7 @@
           "customer"
         ],
         "summary": "SSE: own parcel updates, assigned robot positions, new notifications",
+        "description": "Robot positions only for robots carrying the caller's parcels while OUT_FOR_DELIVERY. Supports `Last-Event-ID`. Closed by the server after at most 15 min; reconnect with a fresh stream token.",
         "operationId": "customer_stream",
         "responses": {
           "200": {
@@ -5427,6 +5439,19 @@
   },
   "components": {
     "schemas": {
+      "AbortReason": {
+        "type": "string",
+        "enum": [
+          "stopped_by_admin",
+          "stopped_on_robot",
+          "dispatch_failed",
+          "robot_error",
+          "robot_offline",
+          "unknown"
+        ],
+        "title": "AbortReason",
+        "description": "Fixed reasons only: free text could carry robot URLs/IPs from exception messages."
+      },
       "AccessCodeOut": {
         "properties": {
           "parcel_id": {
@@ -5437,7 +5462,8 @@
           "code": {
             "type": "string",
             "pattern": "^\\d{6}$",
-            "title": "Code"
+            "title": "Code",
+            "description": "6 digits (D13). TODO(B1): confirm the TR4 keypad format before field tests"
           },
           "expires_at": {
             "anyOf": [
@@ -5450,7 +5476,7 @@
               }
             ],
             "title": "Expires At",
-            "description": "The code expires when the mission ends"
+            "description": "Expires at delivery or when the mission ends, whichever is first"
           }
         },
         "type": "object",
@@ -5970,6 +5996,19 @@
         ],
         "title": "AdminParcelUpdatedEvent"
       },
+      "AlertCode": {
+        "type": "string",
+        "enum": [
+          "robot_offline",
+          "robot_error",
+          "battery_low",
+          "dispatch_failed",
+          "plan_rejected",
+          "unmatched_recipient",
+          "retry_limit_reached"
+        ],
+        "title": "AlertCode"
+      },
       "AlertEvent": {
         "properties": {
           "type": {
@@ -6000,13 +6039,12 @@
             "title": "Severity"
           },
           "code": {
-            "type": "string",
-            "title": "Code",
-            "description": "e.g. robot_offline, robot_error, unmatched_recipient"
+            "$ref": "#/components/schemas/AlertCode"
           },
           "message": {
             "type": "string",
-            "title": "Message"
+            "title": "Message",
+            "description": "Fixed text per code; never raw exception text"
           },
           "robot_id": {
             "anyOf": [
@@ -6711,6 +6749,11 @@
             "type": "integer",
             "title": "Unchanged"
           },
+          "stale": {
+            "type": "integer",
+            "title": "Stale",
+            "description": "Destinations no longer in the cloud (kept, marked stale)"
+          },
           "synced_at": {
             "type": "string",
             "format": "date-time",
@@ -6722,9 +6765,11 @@
           "created",
           "updated",
           "unchanged",
+          "stale",
           "synced_at"
         ],
-        "title": "DestinationSyncOut"
+        "title": "DestinationSyncOut",
+        "description": "A pull only: nothing is ever written to the Tactile cloud. `kind` and the building\nmapping are local. Rows that vanished upstream are marked stale, never deleted while a\nplanned or running mission uses them."
       },
       "EnergyOverviewOut": {
         "properties": {
@@ -7208,7 +7253,8 @@
                 "type": "null"
               }
             ],
-            "title": "Image Url"
+            "title": "Image Url",
+            "description": "Same-origin backend path; never a robot or Tactile cloud URL"
           },
           "width_px": {
             "type": "integer",
@@ -7465,13 +7511,12 @@
           "aborted_reason": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/AbortReason"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Aborted Reason"
+            ]
           }
         },
         "type": "object",
@@ -7756,10 +7801,7 @@
             "title": "Body"
           },
           "payload": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Payload",
-            "description": "e.g. {parcel_id}; never contains the code"
+            "$ref": "#/components/schemas/NotificationPayload"
           },
           "read_at": {
             "anyOf": [
@@ -7789,7 +7831,50 @@
           "read_at",
           "created_at"
         ],
-        "title": "NotificationOut"
+        "title": "NotificationOut",
+        "description": "Title, body (also used for email) and payload never contain the TR4 access code: they\noutlive it and email is not owner-authenticated. The UI links to the access-code endpoint."
+      },
+      "NotificationPayload": {
+        "properties": {
+          "parcel_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parcel Id"
+          },
+          "robot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Robot Id"
+          },
+          "mission_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mission Id"
+          }
+        },
+        "type": "object",
+        "title": "NotificationPayload"
       },
       "NotificationType": {
         "type": "string",
@@ -8359,7 +8444,8 @@
                 "type": "null"
               }
             ],
-            "title": "Error"
+            "title": "Error",
+            "description": "Sanitized summary; never URLs, hosts or tokens"
           },
           "request": {
             "additionalProperties": true,
@@ -8505,7 +8591,8 @@
                 "type": "null"
               }
             ],
-            "title": "Error"
+            "title": "Error",
+            "description": "Sanitized summary; never URLs, hosts or tokens"
           }
         },
         "type": "object",
@@ -8631,6 +8718,12 @@
               }
             ],
             "title": "Reason"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "Plan and validate, store the run, dispatch nothing",
+            "default": false
           }
         },
         "type": "object",
@@ -8772,7 +8865,6 @@
           "action": {
             "type": "string",
             "enum": [
-              "stop",
               "charge",
               "say"
             ],
@@ -9010,6 +9102,30 @@
             "type": "array",
             "title": "Route",
             "description": "Destinations of the current mission, in order"
+          },
+          "return_destination_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return Destination Name",
+            "description": "Where missions end (depot)"
+          },
+          "charging_destination_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Charging Destination Name",
+            "description": "Target of the Charge action"
           }
         },
         "type": "object",
@@ -9033,7 +9149,9 @@
           "charging",
           "wait_remaining_s",
           "current_mission",
-          "route"
+          "route",
+          "return_destination_name",
+          "charging_destination_name"
         ],
         "title": "RobotDetailOut"
       },
@@ -9443,6 +9561,33 @@
         ],
         "title": "RobotState"
       },
+      "RobotStopOut": {
+        "properties": {
+          "robot_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Robot Id"
+          },
+          "acknowledged_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Acknowledged At",
+            "description": "When the robot answered `stop_mission`"
+          },
+          "had_active_mission": {
+            "type": "boolean",
+            "title": "Had Active Mission",
+            "description": "Whether our records showed a mission"
+          }
+        },
+        "type": "object",
+        "required": [
+          "robot_id",
+          "acknowledged_at",
+          "had_active_mission"
+        ],
+        "title": "RobotStopOut"
+      },
       "RobotUpdatedEvent": {
         "properties": {
           "type": {
@@ -9476,6 +9621,7 @@
             "type": "string",
             "maxLength": 200,
             "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
             "title": "Message"
           }
         },
@@ -9514,7 +9660,8 @@
           },
           "expires_in": {
             "type": "integer",
-            "title": "Expires In"
+            "title": "Expires In",
+            "description": "Seconds until the token can no longer open a stream"
           }
         },
         "type": "object",
@@ -9522,7 +9669,8 @@
           "token",
           "expires_in"
         ],
-        "title": "StreamTokenOut"
+        "title": "StreamTokenOut",
+        "description": "Separate token type (rejected as a Bearer token; access tokens are rejected by the\nstreams). Checked when the stream opens; the server closes streams after at most the\naccess-token lifetime and on logout, and the client reconnects with a fresh token."
       },
       "TelemetryOut": {
         "properties": {

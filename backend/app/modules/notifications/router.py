@@ -56,6 +56,9 @@ async def mark_notification_read(notification_id: UUID) -> None:
     response_class=EventSourceResponse,
     name="stream",
     summary="SSE: own parcel updates, assigned robot positions, new notifications",
+    description="Robot positions only for robots carrying the caller's parcels while "
+    "OUT_FOR_DELIVERY. Supports `Last-Event-ID`. Closed by the server after at most 15 min; "
+    "reconnect with a fresh stream token.",
     openapi_extra=reqs("EV-2", "CU-1", "CU-2", "CU-3"),
 )
 async def stream_customer() -> AsyncIterator[CustomerStreamEvent]:

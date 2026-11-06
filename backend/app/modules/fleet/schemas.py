@@ -49,6 +49,17 @@ class StopOutcome(StrEnum):
     TIMED_OUT = "TIMED_OUT"
 
 
+class AbortReason(StrEnum):
+    """Fixed reasons only: free text could carry robot URLs/IPs from exception messages."""
+
+    stopped_by_admin = "stopped_by_admin"
+    stopped_on_robot = "stopped_on_robot"
+    dispatch_failed = "dispatch_failed"
+    robot_error = "robot_error"
+    robot_offline = "robot_offline"
+    unknown = "unknown"
+
+
 class DestinationKind(StrEnum):
     delivery = "delivery"
     parking = "parking"
@@ -112,6 +123,8 @@ class RobotDetailOut(RobotOut):
     wait_remaining_s: float | None = Field(description="Countdown while waiting at a stop")
     current_mission: MissionOut | None
     route: list[PointOut] = Field(description="Destinations of the current mission, in order")
+    return_destination_name: str | None = Field(description="Where missions end (depot)")
+    charging_destination_name: str | None = Field(description="Target of the Charge action")
 
 
 class RobotSampleOut(BaseModel):
@@ -134,13 +147,19 @@ class TelemetryOut(BaseModel):
 
 
 class SayIn(BaseModel):
-    message: str = Field(min_length=1, max_length=200)
+    message: str = Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]+$")
 
 
 class RobotActionOut(BaseModel):
     robot_id: UUID
-    action: Literal["stop", "charge", "say"]
+    action: Literal["charge", "say"]
     accepted_at: datetime
+
+
+class RobotStopOut(BaseModel):
+    robot_id: UUID
+    acknowledged_at: datetime = Field(description="When the robot answered `stop_mission`")
+    had_active_mission: bool = Field(description="Whether our records showed a mission")
 
 
 class MissionStopOut(BaseModel):
@@ -158,7 +177,7 @@ class MissionStopOut(BaseModel):
 
 class MissionDetailOut(MissionOut):
     stops: list[MissionStopOut]
-    aborted_reason: str | None
+    aborted_reason: AbortReason | None
 
 
 class DestinationOut(BaseModel):
@@ -174,16 +193,23 @@ class DestinationOut(BaseModel):
 
 
 class DestinationSyncOut(BaseModel):
+    """A pull only: nothing is ever written to the Tactile cloud. `kind` and the building
+    mapping are local. Rows that vanished upstream are marked stale, never deleted while a
+    planned or running mission uses them."""
+
     created: int
     updated: int
     unchanged: int
+    stale: int = Field(description="Destinations no longer in the cloud (kept, marked stale)")
     synced_at: datetime
 
 
 class MapConfigOut(BaseModel):
     """Calibration for Leaflet CRS.Simple: robot meters → image pixels."""
 
-    image_url: str | None
+    image_url: str | None = Field(
+        description="Same-origin backend path; never a robot or Tactile cloud URL"
+    )
     width_px: int
     height_px: int
     scale_px_per_m: float
