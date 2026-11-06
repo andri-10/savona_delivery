@@ -24,12 +24,19 @@ def _test_database_url() -> str:
 
 
 TEST_DATABASE_URL = _test_database_url()
-# Point the app at the test database and never at a real robot or planner.
+# Point the app at the test database and never at a real robot, the cloud or a real planner,
+# even if the developer's .env holds real tokens.
 os.environ.update(
     APP_ENV="test",
     DATABASE_URL=TEST_DATABASE_URL,
     ROBOT_MODE="fake",
+    ROSBRIDGE_ENABLED="false",
+    TACTILE_CLOUD_URL="http://tactile-cloud.invalid",
+    TACTILE_TOKEN_TR3_1="",
+    TACTILE_TOKEN_TR3_2="",
+    TACTILE_TOKEN_TR4_1="",
     PLANNER_MODE="reference",
+    PLANNER_URL="http://planner.invalid",
     NOTIFY_EMAIL="off",
 )
 get_settings.cache_clear()

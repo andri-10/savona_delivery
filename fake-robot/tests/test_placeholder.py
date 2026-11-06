@@ -61,5 +61,14 @@ async def test_placeholder_refuses_missions(client: AsyncClient) -> None:
     assert res.status_code == 501
 
 
+async def test_placeholder_refuses_loop_mission(client: AsyncClient) -> None:
+    res = await client.post(
+        "/execute_mission",
+        json={"destinations": [], "mission_type": "delivery", "loop_mission": True},
+    )
+
+    assert not res.is_success
+
+
 async def test_say_is_accepted(client: AsyncClient) -> None:
     assert (await client.post("/say", json={"message": "ciao"})).status_code == 200

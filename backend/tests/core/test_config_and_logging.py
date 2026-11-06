@@ -1,9 +1,11 @@
 import logging
 
-from pydantic import SecretStr
+import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr, ValidationError
 
 from app.core.config import Settings
-from app.core.logging import SecretRedactingFilter
+from app.core.logging import RedactingFormatter
 
 
 def test_cors_origins_are_split_on_commas() -> None:
@@ -25,17 +27,67 @@ def test_access_code_field_is_unset_by_default() -> None:
     assert Settings(_env_file=None).tactile_access_code_field is None
 
 
-def test_blank_access_code_field_counts_as_unset() -> None:
-    settings = Settings(_env_file=None, tactile_access_code_field="  ")
+@pytest.mark.parametrize("raw", ["  ", "# blocker B1: unknown until the TR4 manual"])
+def test_blank_or_comment_access_code_field_counts_as_unset(raw: str) -> None:
+    # docker compose passes `KEY=   # comment` through as "# comment".
+    settings = Settings(_env_file=None, tactile_access_code_field=raw)
 
     assert settings.tactile_access_code_field is None
 
 
-def test_log_filter_redacts_secret_values() -> None:
+@pytest.mark.parametrize("field", ["loop_mission", "destinations", "mission_type", "Code-1"])
+def test_access_code_field_cannot_overwrite_mission_keys(field: str) -> None:
+    # TODO(B1): the real field name is unknown; it must never clobber loop_mission & co.
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, tactile_access_code_field=field)
+
+
+def test_prod_refuses_placeholder_secrets() -> None:
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            app_env="prod",
+            jwt_secret=SecretStr("change-me-generate-with-openssl-rand-hex-32"),
+            fernet_key=SecretStr(Fernet.generate_key().decode()),
+        )
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None, app_env="prod", jwt_secret=SecretStr("x" * 64), fernet_key=SecretStr("")
+        )
+
+
+def test_prod_accepts_generated_secrets() -> None:
+    settings = Settings(
+        _env_file=None,
+        app_env="prod",
+        jwt_secret=SecretStr("a" * 64),
+        fernet_key=SecretStr(Fernet.generate_key().decode()),
+    )
+
+    assert settings.app_env == "prod"
+
+
+def _format(record: logging.LogRecord, secrets: list[str]) -> str:
+    return RedactingFormatter("%(message)s", secrets).format(record)
+
+
+def test_log_formatter_redacts_secret_values_in_messages() -> None:
     record = logging.LogRecord(
         "x", logging.INFO, __file__, 1, "token=%s for %s", ("tok-123456", "tr3-1"), None
     )
 
-    SecretRedactingFilter(["tok-123456"]).filter(record)
+    assert _format(record, ["tok-123456"]) == "token=*** for tr3-1"
 
-    assert record.getMessage() == "token=*** for tr3-1"
+
+def test_log_formatter_redacts_secret_values_in_tracebacks() -> None:
+    try:
+        raise RuntimeError("GET /items/Destination?access_token=tok-123456 failed")
+    except RuntimeError as exc:
+        record = logging.LogRecord(
+            "x", logging.ERROR, __file__, 1, "cloud call failed", None, (type(exc), exc, None)
+        )
+
+    text = _format(record, ["tok-123456"])
+
+    assert "tok-123456" not in text
+    assert "access_token=***" in text

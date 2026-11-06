@@ -1,9 +1,14 @@
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from cryptography.fernet import Fernet
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Keys of the execute_mission body that the B1 access-code field must never overwrite.
+_RESERVED_MISSION_KEYS = {"destinations", "mission_type", "loop_mission"}
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_DIR = BACKEND_DIR.parent
@@ -62,7 +67,35 @@ class Settings(BaseSettings):
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         # `KEY=` in .env means "not configured", not "configured as empty string".
-        return None if isinstance(value, str) and not value.strip() else value
+        # docker compose reads `KEY=   # comment` as the value "# comment": also unset.
+        if isinstance(value, str) and (not value.strip() or value.lstrip().startswith("#")):
+            return None
+        return value
+
+    @field_validator("tactile_access_code_field")
+    @classmethod
+    def _safe_access_code_field(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", value) or value in _RESERVED_MISSION_KEYS:
+            raise ValueError(
+                "TACTILE_ACCESS_CODE_FIELD must be a snake_case key that is not a core "
+                f"execute_mission key ({', '.join(sorted(_RESERVED_MISSION_KEYS))})"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _prod_needs_real_secrets(self) -> "Settings":
+        if self.app_env != "prod":
+            return self
+        jwt = self.jwt_secret.get_secret_value()
+        if len(jwt) < 32 or jwt.startswith("change-me"):
+            raise ValueError("JWT_SECRET must be a generated value of 32+ characters in prod")
+        try:
+            Fernet(self.fernet_key.get_secret_value())
+        except ValueError as exc:
+            raise ValueError("FERNET_KEY must be a valid Fernet key in prod") from exc
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -1,8 +1,8 @@
 """Fake Tactile robot (one process per robot).
 
-Phase 0 placeholder: serves the exact `/status` JSON of the TR3 developer manual for an
-idle robot, accepts `say`/`stop_mission`, and refuses missions (501) until the simulation
-is built in phase 3.
+Phase 0 placeholder: serves `/status` with the same keys, order and types as the TR3
+developer manual's example (values are those of an idle robot), accepts `say`/`stop_mission`,
+and refuses missions (501) until the simulation is built in phase 3.
 """
 
 import logging

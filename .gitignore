@@ -25,3 +25,6 @@ coverage/
 # misc
 .DS_Store
 *.log
+
+# robot base URLs / IPs (commit only robots.example.yaml)
+backend/config/robots.yaml
