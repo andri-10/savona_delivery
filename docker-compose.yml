@@ -23,6 +23,9 @@ x-backend: &backend
 x-fake-robot: &fake-robot
   build: ./fake-robot
   image: savona-delivery/fake-robot:dev
+  # Same campus map as `python -m app.seed`, so robots and backend agree on destinations.
+  volumes:
+    - ./backend/app/seed_data/campus_map.json:/data/campus_map.json:ro
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:18080/status', timeout=2)"]
     interval: 10s
@@ -57,6 +60,7 @@ services:
     environment:
       ROBOT_ID: tr3-1
       ROBOT_MODEL: TR3
+      DESTINATIONS_FILE: /data/campus_map.json
     ports:
       - "18081:18080"
 
@@ -65,6 +69,7 @@ services:
     environment:
       ROBOT_ID: tr3-2
       ROBOT_MODEL: TR3
+      DESTINATIONS_FILE: /data/campus_map.json
     ports:
       - "18082:18080"
 
@@ -73,6 +78,7 @@ services:
     environment:
       ROBOT_ID: tr4-1
       ROBOT_MODEL: TR4
+      DESTINATIONS_FILE: /data/campus_map.json
     ports:
       - "18083:18080"
 

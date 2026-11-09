@@ -31,7 +31,7 @@ docker-compose.yml
 | New migration | `cd backend && uv run alembic revision --autogenerate -m "<msg>"` |
 | Run API | `cd backend && uv run uvicorn app.main:app --reload --port 8000` |
 | Run worker | `cd backend && uv run python -m app.workers` |
-| Seed demo data | `cd backend && uv run python -m app.seed` (not built yet: arrives with fleet/planning) |
+| Seed demo data | `cd backend && uv run python -m app.seed` (idempotent: robot destinations + buildings from `app/seed_data/campus_map.json`; demo users/robots come with fleet/planning) |
 | Backend tests | `cd backend && uv run pytest -q` (uses the `<db>_test` database, created automatically) |
 | Fake-robot tests | `cd fake-robot && uv run pytest -q` |
 | Lint/format | `cd backend && uv run ruff check --fix . && uv run ruff format .` |
@@ -60,6 +60,8 @@ Keep this table true. If you add or change a command, update it here.
 6. **Manuals beat meeting answers.** See the order of authority in `docs/context/00-index.md`.
 7. **Do not re-open decisions** in `docs/context/05-decisions.md` (stack, no Redis, SSE, etc.). If one truly blocks you, stop and ask.
 8. **Never commit** `docs/source/*.pdf` (proprietary manuals) or real customer data.
+
+9. **Contract changes keep CI green.** A backend change that alters the API contract re-exports it (`app.export_openapi`) on the same branch and fixes the mechanical fallout in `frontend/` (regenerated `src/api/schema.d.ts`, MSW mocks, tests broken by the change) so CI stays green. Real UI work stays with the frontend developer; list contract changes for them in PROGRESS.
 
 ## Backend conventions
 - **Module layout** (`app/modules/<name>/`): `models.py` (SQLAlchemy), `schemas.py` (Pydantic in/out), `repository.py` (queries only), `service.py` (business rules, state transitions, events), `router.py` (HTTP only, thin), `events.py` (event dataclasses the module emits).

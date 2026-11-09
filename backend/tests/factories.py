@@ -6,10 +6,13 @@ still rolls everything back), but it keeps the rows when a failing request rolls
 import uuid
 
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import hash_password
 from app.modules.customers.models import Building, Customer
+from app.modules.fleet.models import RobotDestination
+from app.modules.fleet.schemas import DestinationKind
 from app.modules.identity.models import User
 from app.modules.identity.schemas import Role
 from app.modules.logistics.models import Courier
@@ -17,8 +20,27 @@ from app.modules.logistics.models import Courier
 PASSWORD = "correct-horse-battery"
 
 
-async def make_building(session: AsyncSession, name: str | None = None) -> Building:
-    building = Building(name=name or f"B{uuid.uuid4().hex[:6]}", campus_x=10.0, campus_y=20.0)
+async def make_destination(
+    session: AsyncSession, name: str | None = None, kind: DestinationKind = DestinationKind.delivery
+) -> RobotDestination:
+    destination = RobotDestination(
+        name=name or f"D_{uuid.uuid4().hex[:6]}", x=1.0, y=2.0, yaw=0.0, kind=kind, stale=False
+    )
+    session.add(destination)
+    await session.commit()
+    return destination
+
+
+async def make_building(
+    session: AsyncSession, name: str | None = None, destination: RobotDestination | None = None
+) -> Building:
+    building = Building(
+        name=name or f"B{uuid.uuid4().hex[:6]}",
+        campus_x=10.0,
+        campus_y=20.0,
+        destination_id=destination.id if destination else None,
+        allowed_models=["TR3", "TR4"],
+    )
     session.add(building)
     await session.commit()
     return building
@@ -61,3 +83,13 @@ async def login(client: AsyncClient, email: str, password: str = PASSWORD) -> st
 
 def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+async def headers_for(client: AsyncClient, user: User) -> dict[str, str]:
+    return bearer(await login(client, user.email))
+
+
+async def customer_id_of(session: AsyncSession, user: User) -> uuid.UUID:
+    customer = await session.scalar(select(Customer).where(Customer.user_id == user.id))
+    assert customer is not None
+    return customer.id

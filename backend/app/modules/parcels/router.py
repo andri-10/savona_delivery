@@ -1,13 +1,16 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Query
+from fastapi import Depends, Query
 
 from app.core.api import NO_STORE, reqs
+from app.core.db import SessionDep
 from app.core.errors import error_responses, not_implemented
 from app.core.pagination import Page, PageDep
-from app.modules.identity.deps import role_router
+from app.modules.customers import service as customers_service
+from app.modules.identity.deps import CurrentUser, require_role, role_router
 from app.modules.identity.schemas import Role
+from app.modules.parcels import service
 from app.modules.parcels.schemas import (
     AccessCodeOut,
     AdminParcelDetailOut,
@@ -19,6 +22,7 @@ from app.modules.parcels.schemas import (
 
 customer_router = role_router(Role.customer, prefix="/customer/parcels", tag="customer")
 admin_router = role_router(Role.admin, prefix="/admin/parcels", tag="admin")
+CustomerUser = Annotated[CurrentUser, Depends(require_role(Role.customer))]
 
 
 @customer_router.get(
@@ -28,9 +32,13 @@ admin_router = role_router(Role.admin, prefix="/admin/parcels", tag="admin")
     openapi_extra=reqs("CU-1"),
 )
 async def list_parcels(
-    page: PageDep, state: Annotated[list[ParcelState] | None, Query()] = None
+    page: PageDep,
+    user: CustomerUser,
+    session: SessionDep,
+    state: Annotated[list[ParcelState] | None, Query()] = None,
 ) -> Page[CustomerParcelOut]:
-    raise not_implemented("2")
+    customer = await customers_service.require_customer(session, user.id)
+    return await service.list_for_customer(session, customer.id, page, state)
 
 
 @customer_router.get(
@@ -40,8 +48,11 @@ async def list_parcels(
     summary="Own parcel: timeline, assigned robot, ETA",
     openapi_extra=reqs("CU-1", "CU-2"),
 )
-async def get_parcel(parcel_id: UUID) -> CustomerParcelDetailOut:
-    raise not_implemented("2")
+async def get_parcel(
+    parcel_id: UUID, user: CustomerUser, session: SessionDep
+) -> CustomerParcelDetailOut:
+    customer = await customers_service.require_customer(session, user.id)
+    return await service.get_for_customer(session, customer.id, parcel_id)
 
 
 @customer_router.get(
@@ -69,13 +80,22 @@ async def get_access_code(parcel_id: UUID) -> AccessCodeOut:
 )
 async def list_parcels_admin(
     page: PageDep,
+    session: SessionDep,
     state: Annotated[list[ParcelState] | None, Query()] = None,
     customer_id: UUID | None = None,
     robot_id: UUID | None = None,
     requires_locked: bool | None = None,
     q: Annotated[str | None, Query(max_length=64, description="Tracking code search")] = None,
 ) -> Page[AdminParcelOut]:
-    raise not_implemented("2")
+    return await service.list_for_admin(
+        session,
+        page,
+        states=state,
+        customer_id=customer_id,
+        robot_id=robot_id,
+        requires_locked=requires_locked,
+        q=q,
+    )
 
 
 @admin_router.get(
@@ -86,8 +106,8 @@ async def list_parcels_admin(
     summary="Parcel detail with timeline and delivery info",
     openapi_extra=reqs("AD-1"),
 )
-async def get_parcel_admin(parcel_id: UUID) -> AdminParcelDetailOut:
-    raise not_implemented("2")
+async def get_parcel_admin(parcel_id: UUID, session: SessionDep) -> AdminParcelDetailOut:
+    return await service.get_for_admin(session, parcel_id)
 
 
 routers = [customer_router, admin_router]

@@ -5,8 +5,11 @@ from uuid import UUID
 from fastapi import Query, status
 
 from app.core.api import reqs
+from app.core.db import SessionDep
 from app.core.errors import error_responses, not_implemented
 from app.core.pagination import Page, PageDep
+from app.modules.customers import service as customers_service
+from app.modules.fleet import service
 from app.modules.fleet.schemas import (
     DestinationKind,
     DestinationOut,
@@ -143,9 +146,29 @@ async def get_mission(mission_id: UUID) -> MissionDetailOut:
     openapi_extra=reqs("AD-4", added="Needed to map buildings to destinations"),
 )
 async def list_destinations(
-    page: PageDep, kind: DestinationKind | None = None
+    page: PageDep, session: SessionDep, kind: DestinationKind | None = None
 ) -> Page[DestinationOut]:
-    raise not_implemented("5")
+    rows, total = await service.page_destinations(session, page, kind)
+    mapped = await customers_service.buildings_for_destinations(session, [d.id for d in rows])
+    return Page(
+        items=[
+            DestinationOut(
+                id=d.id,
+                name=d.name,
+                x=d.x,
+                y=d.y,
+                yaw=d.yaw,
+                kind=d.kind,
+                building_id=mapped[d.id][0] if d.id in mapped else None,
+                building_name=mapped[d.id][1] if d.id in mapped else None,
+                synced_at=d.synced_at,
+            )
+            for d in rows
+        ],
+        total=total,
+        page=page.page,
+        size=page.size,
+    )
 
 
 @destinations_router.post(

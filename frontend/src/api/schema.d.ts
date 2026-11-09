@@ -387,7 +387,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Bulk add parcels (rows or parsed CSV); duplicates are reported, not re-added */
+        /**
+         * Bulk add parcels (rows or parsed CSV); duplicates are reported, not re-added
+         * @description Recipients are matched to verified customers by email; unmatched parcels stay unlinked (never planned) until that customer verifies the address. Parcels added after the van arrived go straight to AT_DEPOT.
+         */
         post: operations["courier_add_parcels"];
         delete?: never;
         options?: never;

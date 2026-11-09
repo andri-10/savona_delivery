@@ -59,16 +59,20 @@ class TokenClaims:
     role: str
     type: TokenType
     issued_at: datetime
+    version: int
     expires_at: datetime
 
 
-def create_token(user_id: UUID, role: str, type_: TokenType, lifetime: timedelta) -> str:
+def create_token(
+    user_id: UUID, role: str, type_: TokenType, lifetime: timedelta, version: int = 0
+) -> str:
     now = clock.now()
     payload: dict[str, Any] = {
         "iss": _ISSUER,
         "sub": str(user_id),
         "role": role,
         "typ": type_,
+        "ver": version,
         "iat": int(now.timestamp()),
         "exp": int((now + lifetime).timestamp()),
         "jti": secrets.token_hex(8),
@@ -89,7 +93,7 @@ def decode_token(token: str, expected_type: TokenType) -> TokenClaims | None:
                 "verify_exp": False,
                 "verify_iat": False,
                 "verify_nbf": False,
-                "require": ["exp", "iat", "sub", "typ", "role"],
+                "require": ["exp", "iat", "sub", "typ", "role", "ver"],
             },
         )
     except jwt.PyJWTError:
@@ -106,6 +110,7 @@ def decode_token(token: str, expected_type: TokenType) -> TokenClaims | None:
         role=payload["role"],
         type=expected_type,
         issued_at=datetime.fromtimestamp(payload["iat"], tz=clock.now().tzinfo),
+        version=int(payload["ver"]),
         expires_at=datetime.fromtimestamp(payload["exp"], tz=clock.now().tzinfo),
     )
 

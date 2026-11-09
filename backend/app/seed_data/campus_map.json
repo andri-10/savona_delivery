@@ -1,0 +1,21 @@
+{
+  "_comment": "Demo campus map: robot destinations (meters/radians in the robot map frame, same item shape as the Tactile cloud) and the buildings they serve. Used by `python -m app.seed` and mounted into the fake robots. Illustrative values, not surveyed coordinates.",
+  "destinations": [
+    {"name": "DEPOT", "x": 0.0, "y": 0.0, "yaw": 0.0, "kind": "parking"},
+    {"name": "CHARGER_1", "x": -2.5, "y": 1.2, "yaw": 3.14, "kind": "charging"},
+    {"name": "CHARGER_2", "x": -2.5, "y": 2.4, "yaw": 3.14, "kind": "charging"},
+    {"name": "CHARGER_3", "x": -2.5, "y": 3.6, "yaw": 3.14, "kind": "charging"},
+    {"name": "B1_ENTRANCE", "x": 38.2, "y": 10.4, "yaw": 1.57, "kind": "delivery"},
+    {"name": "B2_ENTRANCE", "x": 70.5, "y": 28.9, "yaw": 0.7, "kind": "delivery"},
+    {"name": "B3_ENTRANCE", "x": 93.1, "y": 16.0, "yaw": 0.0, "kind": "delivery"},
+    {"name": "B4_ENTRANCE", "x": 58.7, "y": 61.3, "yaw": -1.57, "kind": "delivery"},
+    {"name": "B5_SIDE_DOOR", "x": 17.0, "y": 47.5, "yaw": 3.14, "kind": "delivery"}
+  ],
+  "buildings": [
+    {"name": "B1 – Lecture halls", "campus_x": 40, "campus_y": 12, "destination": "B1_ENTRANCE"},
+    {"name": "B2 – Library", "campus_x": 72, "campus_y": 30, "destination": "B2_ENTRANCE"},
+    {"name": "B3 – Laboratories", "campus_x": 95, "campus_y": 18, "destination": "B3_ENTRANCE"},
+    {"name": "B4 – Residence hall", "campus_x": 60, "campus_y": 64, "destination": "B4_ENTRANCE"},
+    {"name": "B5 – Administration", "campus_x": 18, "campus_y": 50, "destination": "B5_SIDE_DOOR"}
+  ]
+}
