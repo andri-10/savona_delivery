@@ -4,6 +4,7 @@ from datetime import datetime
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db import contains_pattern
 from app.modules.identity.models import (
     AuthEvent,
     AuthEventKind,
@@ -12,6 +13,7 @@ from app.modules.identity.models import (
     RefreshToken,
     User,
 )
+from app.modules.identity.schemas import Role
 
 
 async def get_user(session: AsyncSession, user_id: uuid.UUID) -> User | None:
@@ -94,3 +96,32 @@ async def revoke_all_for_user(session: AsyncSession, user_id: uuid.UUID, now: da
         .where(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None))
         .values(revoked_at=now)
     )
+
+
+async def emails_for_users(
+    session: AsyncSession, user_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    if not user_ids:
+        return {}
+    rows = await session.execute(select(User.id, User.email).where(User.id.in_(user_ids)))
+    return {uid: email for uid, email in rows}
+
+
+async def user_ids_with_email_like(session: AsyncSession, fragment: str) -> list[uuid.UUID]:
+    rows = await session.scalars(
+        select(User.id).where(User.email.ilike(contains_pattern(fragment)))
+    )
+    return list(rows)
+
+
+async def verified_users_by_email(
+    session: AsyncSession, emails: list[str], role: Role
+) -> dict[str, uuid.UUID]:
+    if not emails:
+        return {}
+    rows = await session.execute(
+        select(User.email, User.id).where(
+            User.email.in_(emails), User.email_verified.is_(True), User.role == role
+        )
+    )
+    return {email: uid for email, uid in rows}

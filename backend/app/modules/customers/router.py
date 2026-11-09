@@ -1,10 +1,11 @@
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, status
 
 from app.core.api import PUBLIC, reqs
 from app.core.db import SessionDep
-from app.core.errors import error_responses, not_implemented
+from app.core.errors import error_responses
 from app.core.pagination import Page, PageDep
 from app.modules.customers import service
 from app.modules.customers.schemas import (
@@ -17,13 +18,14 @@ from app.modules.customers.schemas import (
     TimeWindowSetIn,
     TimeWindowSetOut,
 )
-from app.modules.identity.deps import role_router
+from app.modules.identity.deps import CurrentUser, require_role, role_router
 from app.modules.identity.schemas import Role
 
 public_router = APIRouter(prefix="/buildings", tags=["public"], dependencies=PUBLIC)
 customer_router = role_router(Role.customer, prefix="/customer/time-windows", tag="customer")
 admin_customers_router = role_router(Role.admin, prefix="/admin/customers", tag="admin")
 admin_buildings_router = role_router(Role.admin, prefix="/admin/buildings", tag="admin")
+CustomerUser = Annotated[CurrentUser, Depends(require_role(Role.customer))]
 
 
 @public_router.get(
@@ -45,8 +47,9 @@ async def list_buildings(session: SessionDep) -> list[BuildingOut]:
     summary="Own preferred delivery time windows",
     openapi_extra=reqs("CU-5"),
 )
-async def get_time_windows() -> TimeWindowSetOut:
-    raise not_implemented("2")
+async def get_time_windows(user: CustomerUser, session: SessionDep) -> TimeWindowSetOut:
+    customer = await service.require_customer(session, user.id)
+    return await service.get_time_windows(session, customer)
 
 
 @customer_router.put(
@@ -56,8 +59,11 @@ async def get_time_windows() -> TimeWindowSetOut:
     description="Emits `TimeWindowUpdated`, which triggers a (debounced) planning run.",
     openapi_extra=reqs("CU-5"),
 )
-async def replace_time_windows(body: TimeWindowSetIn) -> TimeWindowSetOut:
-    raise not_implemented("2")
+async def replace_time_windows(
+    body: TimeWindowSetIn, user: CustomerUser, session: SessionDep
+) -> TimeWindowSetOut:
+    customer = await service.require_customer(session, user.id)
+    return await service.replace_time_windows(session, customer, body.windows)
 
 
 @admin_customers_router.get(
@@ -67,9 +73,9 @@ async def replace_time_windows(body: TimeWindowSetIn) -> TimeWindowSetOut:
     openapi_extra=reqs("AD-2"),
 )
 async def list_customers(
-    page: PageDep, building_id: UUID | None = None, q: str | None = None
+    page: PageDep, session: SessionDep, building_id: UUID | None = None, q: str | None = None
 ) -> Page[AdminCustomerOut]:
-    raise not_implemented("2")
+    return await service.page_customers(session, page, building_id=building_id, q=q)
 
 
 @admin_customers_router.get(
@@ -79,8 +85,8 @@ async def list_customers(
     summary="Customer with building, parcels and time windows",
     openapi_extra=reqs("AD-2"),
 )
-async def get_customer(customer_id: UUID) -> AdminCustomerDetailOut:
-    raise not_implemented("2")
+async def get_customer(customer_id: UUID, session: SessionDep) -> AdminCustomerDetailOut:
+    return await service.get_customer_admin(session, customer_id)
 
 
 @admin_buildings_router.get(
@@ -90,8 +96,8 @@ async def get_customer(customer_id: UUID) -> AdminCustomerDetailOut:
     summary="Buildings with their robot destination mapping",
     openapi_extra=reqs("AD-2", "AD-4"),
 )
-async def list_buildings_admin(page: PageDep) -> Page[BuildingAdminOut]:
-    raise not_implemented("2")
+async def list_buildings_admin(page: PageDep, session: SessionDep) -> Page[BuildingAdminOut]:
+    return await service.page_buildings(session, page)
 
 
 @admin_buildings_router.post(
@@ -102,8 +108,8 @@ async def list_buildings_admin(page: PageDep) -> Page[BuildingAdminOut]:
     summary="Create a building",
     openapi_extra=reqs("AD-2"),
 )
-async def create_building(body: BuildingCreateIn) -> BuildingAdminOut:
-    raise not_implemented("2")
+async def create_building(body: BuildingCreateIn, session: SessionDep) -> BuildingAdminOut:
+    return await service.create_building(session, body)
 
 
 @admin_buildings_router.get(
@@ -113,8 +119,8 @@ async def create_building(body: BuildingCreateIn) -> BuildingAdminOut:
     summary="One building",
     openapi_extra=reqs("AD-2"),
 )
-async def get_building(building_id: UUID) -> BuildingAdminOut:
-    raise not_implemented("2")
+async def get_building(building_id: UUID, session: SessionDep) -> BuildingAdminOut:
+    return await service.get_building_admin(session, building_id)
 
 
 @admin_buildings_router.patch(
@@ -124,8 +130,10 @@ async def get_building(building_id: UUID) -> BuildingAdminOut:
     summary="Rename, move, or map a building to a robot destination",
     openapi_extra=reqs("AD-2", "AD-4"),
 )
-async def update_building(building_id: UUID, body: BuildingUpdateIn) -> BuildingAdminOut:
-    raise not_implemented("2")
+async def update_building(
+    building_id: UUID, body: BuildingUpdateIn, session: SessionDep
+) -> BuildingAdminOut:
+    return await service.update_building(session, building_id, body)
 
 
 @admin_buildings_router.delete(
@@ -135,8 +143,8 @@ async def update_building(building_id: UUID, body: BuildingUpdateIn) -> Building
     summary="Delete a building (409 while customers or parcels use it)",
     openapi_extra=reqs("AD-2"),
 )
-async def delete_building(building_id: UUID) -> None:
-    raise not_implemented("2")
+async def delete_building(building_id: UUID, session: SessionDep) -> None:
+    await service.delete_building(session, building_id)
 
 
 routers = [public_router, customer_router, admin_customers_router, admin_buildings_router]

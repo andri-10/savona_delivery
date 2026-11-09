@@ -115,18 +115,9 @@ async def test_courier_posts_require_an_idempotency_key(courier: AsyncClient) ->
     body = {"expected_at": "2026-11-20T09:30:00Z"}
 
     missing = await courier.post("/api/v1/courier/van-arrivals", json=body)
-    present = await courier.post(
-        "/api/v1/courier/van-arrivals", json=body, headers={"Idempotency-Key": str(uuid4())}
-    )
 
     assert missing.status_code == 422
     assert missing.json()["details"][0]["loc"] == ["header", "Idempotency-Key"]
-    assert present.status_code == 501
-    assert present.json() == {
-        "code": "not_implemented",
-        "message": "Not implemented yet (planned for phase 2)",
-        "details": {"phase": "2"},
-    }
 
 
 async def test_parcel_rows_are_validated(courier: AsyncClient) -> None:

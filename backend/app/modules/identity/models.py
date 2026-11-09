@@ -2,18 +2,11 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import Enum, ForeignKey, Index, String
+from sqlalchemy import ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.db import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.core.db import Base, TimestampMixin, UUIDPrimaryKeyMixin, str_enum
 from app.modules.identity.schemas import Role
-
-
-def _enum(cls: type[StrEnum], name: str) -> Enum:
-    # VARCHAR + CHECK instead of a native PG enum: adding a value later is a simple migration.
-    return Enum(
-        cls, name=name, native_enum=False, length=20, values_callable=lambda e: [m.value for m in e]
-    )
 
 
 class CodePurpose(StrEnum):
@@ -31,11 +24,11 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     email: Mapped[str] = mapped_column(String(254), unique=True)  # stored lowercase
     password_hash: Mapped[str] = mapped_column(String(255))
-    role: Mapped[Role] = mapped_column(_enum(Role, "user_role"))
+    role: Mapped[Role] = mapped_column(str_enum(Role, "user_role"))
     email_verified: Mapped[bool] = mapped_column(default=False)
     notify_email: Mapped[bool] = mapped_column(default=False)
-    # Access tokens issued before this instant are rejected (set by a password reset).
-    tokens_valid_after: Mapped[datetime | None]
+    # Embedded in every JWT as `ver`; a password reset bumps it, killing older tokens at once.
+    token_version: Mapped[int] = mapped_column(default=0, server_default="0")
 
 
 class EmailCode(UUIDPrimaryKeyMixin, Base):
@@ -43,7 +36,7 @@ class EmailCode(UUIDPrimaryKeyMixin, Base):
     __table_args__ = (Index("ix_email_codes_user_purpose", "user_id", "purpose"),)
 
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    purpose: Mapped[CodePurpose] = mapped_column(_enum(CodePurpose, "code_purpose"))
+    purpose: Mapped[CodePurpose] = mapped_column(str_enum(CodePurpose, "code_purpose"))
     code_hash: Mapped[str] = mapped_column(String(64))
     attempts: Mapped[int] = mapped_column(default=0)
     created_at: Mapped[datetime]
@@ -77,7 +70,7 @@ class AuthEvent(UUIDPrimaryKeyMixin, Base):
         Index("ix_auth_events_kind_ip_at", "kind", "ip", "at"),
     )
 
-    kind: Mapped[AuthEventKind] = mapped_column(_enum(AuthEventKind, "auth_event_kind"))
+    kind: Mapped[AuthEventKind] = mapped_column(str_enum(AuthEventKind, "auth_event_kind"))
     email: Mapped[str] = mapped_column(String(254))
     ip: Mapped[str] = mapped_column(String(64))
     at: Mapped[datetime]

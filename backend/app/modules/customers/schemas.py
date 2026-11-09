@@ -2,7 +2,7 @@ import datetime as dt
 from typing import Self
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field, model_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 from app.modules.fleet.schemas import RobotModel
 from app.modules.parcels.schemas import ParcelSummaryOut
@@ -49,6 +49,13 @@ class TimeWindowIn(BaseModel):
     date: dt.date | None = None
     start: dt.time
     end: dt.time
+
+    @field_validator("start", "end")
+    @classmethod
+    def _local_time(cls, value: dt.time) -> dt.time:
+        if value.tzinfo is not None:
+            raise ValueError("use local campus time without a UTC offset")
+        return value
 
     @model_validator(mode="after")
     def _weekday_xor_date(self) -> Self:

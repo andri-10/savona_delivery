@@ -34,6 +34,7 @@ from app.modules.identity.schemas import (
     StreamTokenOut,
 )
 from app.modules.logistics import service as couriers
+from app.modules.parcels import service as parcels_service
 
 
 @dataclass(frozen=True)
@@ -168,7 +169,9 @@ async def _issue_tokens(
             expires_at=now + timedelta(days=settings.refresh_token_days),
         )
     )
-    access = security.create_token(user.id, user.role.value, "access", access_lifetime)
+    access = security.create_token(
+        user.id, user.role.value, "access", access_lifetime, user.token_version
+    )
     return IssuedTokens(
         user=user,
         access_token=access,
@@ -223,6 +226,7 @@ async def verify_email(session: AsyncSession, email: str, code: str) -> None:
         return  # idempotent: a double submit must not show an error
     await _consume_code(session, user, CodePurpose.verify, code)
     user.email_verified = True
+    await _on_email_verified(session, user)
 
 
 async def login(session: AsyncSession, email: str, password: str, ip: str) -> IssuedTokens:
@@ -314,9 +318,11 @@ async def confirm_password_reset(
     await _consume_code(session, user, CodePurpose.reset, code)
     now = clock.now()
     user.password_hash = security.hash_password(new_password)
+    was_verified = user.email_verified
     user.email_verified = True
-    # JWT `iat` has 1 s resolution: tokens from the same second as the reset die too.
-    user.tokens_valid_after = now.replace(microsecond=0) + timedelta(seconds=1)
+    if not was_verified:
+        await _on_email_verified(session, user)
+    user.token_version += 1  # every access/stream token issued so far stops working
     await repo.burn_open_codes(session, user.id, CodePurpose.verify, now)
     await repo.revoke_all_for_user(session, user.id, now)
     await repo.clear_events(session, AuthEventKind.login_failed, email)
@@ -389,7 +395,9 @@ async def update_me(session: AsyncSession, user: User, body: MeUpdateIn) -> MeOu
 
 def create_stream_token(user: User) -> StreamTokenOut:
     seconds = get_settings().stream_token_seconds
-    token = security.create_token(user.id, user.role.value, "stream", timedelta(seconds=seconds))
+    token = security.create_token(
+        user.id, user.role.value, "stream", timedelta(seconds=seconds), user.token_version
+    )
     return StreamTokenOut(token=token, expires_in=seconds)
 
 
@@ -407,3 +415,35 @@ async def create_admin(session: AsyncSession, email: str, password: str) -> User
     session.add(user)
     await session.flush()
     return user
+
+
+async def _on_email_verified(session: AsyncSession, user: User) -> None:
+    """Parcels that arrived for this address before the customer existed get linked now.
+    Only verified addresses are linked, so nobody can claim parcels by typing an email."""
+    if user.role is not Role.customer:
+        return
+    customer = await customers.get_customer_by_user(session, user.id)
+    if customer is not None:
+        await parcels_service.link_unmatched(session, user.email, customer.id)
+
+
+# ---------- lookups for other modules ----------
+
+
+async def emails_for_users(
+    session: AsyncSession, user_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    return await repo.emails_for_users(session, user_ids)
+
+
+async def user_ids_with_email_like(session: AsyncSession, fragment: str) -> list[uuid.UUID]:
+    return await repo.user_ids_with_email_like(session, fragment.strip().lower())
+
+
+async def verified_customer_user_ids(
+    session: AsyncSession, emails: list[str]
+) -> dict[str, uuid.UUID]:
+    """email → user id, for verified customer accounts only."""
+    return await repo.verified_users_by_email(
+        session, [normalize_email(e) for e in emails], Role.customer
+    )

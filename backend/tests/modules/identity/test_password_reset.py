@@ -131,3 +131,21 @@ async def test_reset_also_kills_access_tokens_issued_before_it(
     old = await client.get("/api/v1/me", headers={"Authorization": f"Bearer {old_token}"})
 
     assert old.status_code == 401
+
+
+async def test_login_right_after_a_reset_works(
+    client: AsyncClient, db_session: AsyncSession, mail: RecordingNotifier
+) -> None:
+    # The test clock is frozen: login happens in the same instant as the reset.
+    user = await make_user(db_session)
+    email = user.email
+    await client.post(RESET, json={"email": email})
+    await client.post(
+        CONFIRM, json={"email": email, "code": mail.last_code(email), "new_password": NEW_PASSWORD}
+    )
+
+    token = await login(client, email, NEW_PASSWORD)
+
+    assert (
+        await client.get("/api/v1/me", headers={"Authorization": f"Bearer {token}"})
+    ).status_code == 200

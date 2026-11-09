@@ -1,10 +1,11 @@
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
+from enum import StrEnum
 from typing import Annotated, Any, ClassVar
 
 from fastapi import Depends
-from sqlalchemy import DateTime, MetaData, func
+from sqlalchemy import DateTime, Enum, MetaData, func, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -27,6 +28,30 @@ NAMING_CONVENTION = {
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
     type_annotation_map: ClassVar[dict[Any, Any]] = {datetime: DateTime(timezone=True)}
+
+
+async def advisory_xact_lock(session: AsyncSession, *parts: str) -> None:
+    """Serialize a check-then-insert across transactions; released at commit/rollback."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": "|".join(parts)}
+    )
+
+
+def contains_pattern(fragment: str) -> str:
+    """ILIKE pattern matching `fragment` literally (escapes %, _ and backslash)."""
+    escaped = fragment.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def str_enum(cls: type[StrEnum], name: str, length: int = 20) -> Enum:
+    """VARCHAR (no native PG enum, no CHECK): adding a value later needs no type migration."""
+    return Enum(
+        cls,
+        name=name,
+        native_enum=False,
+        length=length,
+        values_callable=lambda e: [m.value for m in e],
+    )
 
 
 class UUIDPrimaryKeyMixin:

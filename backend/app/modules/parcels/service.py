@@ -1,0 +1,339 @@
+"""Parcel state machine (outline §3) and the customer/admin parcel views.
+
+ANNOUNCED → AT_DEPOT → ASSIGNED → OUT_FOR_DELIVERY → DELIVERED
+                          │              └─→ FAILED → AT_DEPOT (re-planned)
+                          └─→ AT_DEPOT (unassigned by a re-plan)
+
+Every state entered is recorded in the timeline and emitted as `ParcelStateChanged`.
+"""
+
+import uuid
+from collections.abc import Sequence
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core import outbox
+from app.core.clock import clock
+from app.core.db import contains_pattern
+from app.core.errors import AppError
+from app.core.pagination import Page, PageParams
+from app.core.state_machine import StateMachine
+from app.modules.customers import service as customers_service
+from app.modules.parcels import repository as repo
+from app.modules.parcels.events import ParcelLinkedToCustomer, ParcelRemoved, ParcelStateChanged
+from app.modules.parcels.models import Parcel, ParcelEvent
+from app.modules.parcels.schemas import (
+    AdminParcelDetailOut,
+    AdminParcelOut,
+    CustomerParcelDetailOut,
+    CustomerParcelOut,
+    DeliveryMethod,
+    ParcelState,
+    ParcelSummaryOut,
+    TimelineEntryOut,
+)
+
+S = ParcelState
+PARCEL_FLOW = StateMachine[ParcelState](
+    "parcel",
+    {
+        S.ANNOUNCED: frozenset({S.AT_DEPOT}),
+        S.AT_DEPOT: frozenset({S.ASSIGNED}),
+        S.ASSIGNED: frozenset({S.OUT_FOR_DELIVERY, S.AT_DEPOT}),
+        S.OUT_FOR_DELIVERY: frozenset({S.DELIVERED, S.FAILED}),
+        S.FAILED: frozenset({S.AT_DEPOT}),
+    },
+)
+
+
+def _not_found() -> AppError:
+    return AppError("not_found", "Parcel not found", 404)
+
+
+def _record(
+    session: AsyncSession, parcel: Parcel, previous: ParcelState | None, note: str | None
+) -> None:
+    now = clock.now()
+    session.add(ParcelEvent(parcel_id=parcel.id, state=parcel.state, at=now, note=note))
+    outbox.add(
+        session,
+        ParcelStateChanged(
+            parcel_id=parcel.id,
+            customer_id=parcel.customer_id,
+            from_state=previous.value if previous else None,
+            to_state=parcel.state.value,
+            at=now,
+        ),
+    )
+
+
+def _transition(
+    session: AsyncSession, parcel: Parcel, target: ParcelState, note: str | None = None
+) -> None:
+    PARCEL_FLOW.check(parcel.state, target)
+    previous = parcel.state
+    parcel.state = target
+    _record(session, parcel, previous, note)
+
+
+# ---------- lifecycle (called by logistics now, by planning/fleet later) ----------
+
+
+async def announce(
+    session: AsyncSession,
+    *,
+    van_arrival_id: uuid.UUID,
+    courier_company: str,
+    tracking_code: str,
+    recipient_email: str,
+    requires_locked: bool,
+    weight_kg: float,
+    customer_id: uuid.UUID | None,
+) -> Parcel:
+    parcel = Parcel(
+        id=uuid.uuid4(),
+        van_arrival_id=van_arrival_id,
+        courier_company=courier_company,
+        tracking_code=tracking_code,
+        recipient_email=recipient_email.strip().lower(),
+        requires_locked=requires_locked,
+        weight_kg=weight_kg,
+        customer_id=customer_id,
+        state=ParcelState.ANNOUNCED,
+        attempts=0,
+    )
+    session.add(parcel)
+    await session.flush()
+    _record(session, parcel, None, None)
+    return parcel
+
+
+def mark_at_depot(session: AsyncSession, parcels: Sequence[Parcel]) -> None:
+    """The van is at the depot: announced parcels are now physically there."""
+    now = clock.now()
+    for parcel in parcels:
+        if parcel.state is ParcelState.ANNOUNCED:
+            _transition(session, parcel, ParcelState.AT_DEPOT)
+            parcel.arrived_at = now
+
+
+def assign(session: AsyncSession, parcel: Parcel) -> None:
+    _transition(session, parcel, ParcelState.ASSIGNED)
+
+
+def unassign(session: AsyncSession, parcel: Parcel) -> None:
+    _transition(session, parcel, ParcelState.AT_DEPOT, "Unassigned by a new plan")
+
+
+def start_delivery(session: AsyncSession, parcel: Parcel) -> None:
+    _transition(session, parcel, ParcelState.OUT_FOR_DELIVERY)
+    parcel.attempts += 1
+
+
+def deliver(session: AsyncSession, parcel: Parcel) -> None:
+    _transition(session, parcel, ParcelState.DELIVERED)
+    parcel.delivered_at = clock.now()
+
+
+def fail(session: AsyncSession, parcel: Parcel, note: str) -> None:
+    _transition(session, parcel, ParcelState.FAILED, note)
+
+
+def return_to_depot(session: AsyncSession, parcel: Parcel) -> None:
+    """FAILED → AT_DEPOT (D18). The retry limit is enforced by planning (phase 6)."""
+    _transition(session, parcel, ParcelState.AT_DEPOT, "Back at the depot, will be re-planned")
+
+
+def is_plannable(parcel: Parcel) -> bool:
+    """Unlinked parcels (no customer for the recipient email) are never planned."""
+    return parcel.state is ParcelState.AT_DEPOT and parcel.customer_id is not None
+
+
+async def link_unmatched(session: AsyncSession, email: str, customer_id: uuid.UUID) -> int:
+    """Attach parcels that arrived for `email` before its customer existed or was verified."""
+    linked = 0
+    for parcel in await repo.unlinked_for_email(session, email.strip().lower()):
+        parcel.customer_id = customer_id
+        outbox.add(session, ParcelLinkedToCustomer(parcel_id=parcel.id, customer_id=customer_id))
+        linked += 1
+    return linked
+
+
+async def for_arrival(session: AsyncSession, van_arrival_id: uuid.UUID) -> list[Parcel]:
+    return await repo.for_arrival(session, van_arrival_id)
+
+
+async def existing_tracking_codes(
+    session: AsyncSession, courier_company: str, codes: Sequence[str]
+) -> set[str]:
+    return await repo.existing_tracking_codes(session, courier_company, codes)
+
+
+async def delete_announced(session: AsyncSession, parcel: Parcel) -> None:
+    if parcel.state is not ParcelState.ANNOUNCED:
+        raise AppError("already_arrived", "This parcel is already at the depot", 409)
+    outbox.add(session, ParcelRemoved(parcel_id=parcel.id, customer_id=parcel.customer_id))
+    await session.delete(parcel)
+
+
+# ---------- views ----------
+
+
+def _method(parcel: Parcel) -> DeliveryMethod:
+    return DeliveryMethod.locked if parcel.requires_locked else DeliveryMethod.open
+
+
+async def _timeline(session: AsyncSession, parcel_id: uuid.UUID) -> list[TimelineEntryOut]:
+    return [
+        TimelineEntryOut(state=e.state, at=e.at, note=e.note)
+        for e in await repo.timeline(session, parcel_id)
+    ]
+
+
+def _customer_out(parcel: Parcel, building_name: str) -> CustomerParcelOut:
+    return CustomerParcelOut(
+        id=parcel.id,
+        tracking_code=parcel.tracking_code,
+        state=parcel.state,
+        delivery_method=_method(parcel),
+        courier_company=parcel.courier_company,
+        building_name=building_name,
+        arrived_at=parcel.arrived_at,
+        delivered_at=parcel.delivered_at,
+        eta=None,  # TODO(P4): from the planned mission
+        updated_at=parcel.updated_at,
+    )
+
+
+async def list_for_customer(
+    session: AsyncSession,
+    customer_id: uuid.UUID,
+    params: PageParams,
+    states: Sequence[ParcelState] | None,
+) -> Page[CustomerParcelOut]:
+    query = select(Parcel).where(Parcel.customer_id == customer_id)
+    if states:
+        query = query.where(Parcel.state.in_(states))
+    rows, total = await repo.page(session, query, params)
+    building = await customers_service.building_name_for_customer(session, customer_id)
+    return Page(
+        items=[_customer_out(p, building) for p in rows],
+        total=total,
+        page=params.page,
+        size=params.size,
+    )
+
+
+async def get_for_customer(
+    session: AsyncSession, customer_id: uuid.UUID, parcel_id: uuid.UUID
+) -> CustomerParcelDetailOut:
+    parcel = await repo.get(session, parcel_id)
+    if parcel is None or parcel.customer_id != customer_id:
+        raise _not_found()  # same answer for "not yours": no existence leak
+    building = await customers_service.building_name_for_customer(session, customer_id)
+    return CustomerParcelDetailOut(
+        **_customer_out(parcel, building).model_dump(),
+        timeline=await _timeline(session, parcel.id),
+        robot=None,  # TODO(P4): assigned robot, stop and shelf
+        access_code_available=False,  # TODO(P4): TR4 missions after departure
+    )
+
+
+async def _admin_out(session: AsyncSession, parcels: Sequence[Parcel]) -> list[AdminParcelOut]:
+    customer_ids = [p.customer_id for p in parcels if p.customer_id is not None]
+    profiles = await customers_service.summaries(session, customer_ids)
+    out = []
+    for p in parcels:
+        profile = profiles.get(p.customer_id) if p.customer_id else None
+        out.append(
+            AdminParcelOut(
+                id=p.id,
+                tracking_code=p.tracking_code,
+                state=p.state,
+                delivery_method=_method(p),
+                weight_kg=p.weight_kg,
+                customer_id=p.customer_id,
+                customer_name=profile.display_name if profile else None,
+                building_name=profile.building_name if profile else None,
+                robot_id=None,  # TODO(P4): from the mission assignment
+                robot_name=None,
+                mission_id=None,
+                attempts=p.attempts,
+                arrived_at=p.arrived_at,
+                delivered_at=p.delivered_at,
+                updated_at=p.updated_at,
+            )
+        )
+    return out
+
+
+async def list_for_admin(
+    session: AsyncSession,
+    params: PageParams,
+    *,
+    states: Sequence[ParcelState] | None = None,
+    customer_id: uuid.UUID | None = None,
+    robot_id: uuid.UUID | None = None,
+    requires_locked: bool | None = None,
+    q: str | None = None,
+) -> Page[AdminParcelOut]:
+    query = select(Parcel)
+    if states:
+        query = query.where(Parcel.state.in_(states))
+    if customer_id is not None:
+        query = query.where(Parcel.customer_id == customer_id)
+    if robot_id is not None:
+        # TODO(P4): filter through mission stops; no parcel is on a robot before planning.
+        query = query.where(Parcel.id.is_(None))
+    if requires_locked is not None:
+        query = query.where(Parcel.requires_locked == requires_locked)
+    if q:
+        query = query.where(Parcel.tracking_code.ilike(contains_pattern(q)))
+    rows, total = await repo.page(session, query, params)
+    return Page(
+        items=await _admin_out(session, rows), total=total, page=params.page, size=params.size
+    )
+
+
+async def get_for_admin(session: AsyncSession, parcel_id: uuid.UUID) -> AdminParcelDetailOut:
+    parcel = await repo.get(session, parcel_id)
+    if parcel is None:
+        raise _not_found()
+    (row,) = await _admin_out(session, [parcel])
+    return AdminParcelDetailOut(
+        **row.model_dump(),
+        recipient_email=parcel.recipient_email,
+        van_arrival_id=parcel.van_arrival_id,
+        courier_company=parcel.courier_company,
+        shelf=None,  # TODO(P4)
+        stop_seq=None,
+        timeline=await _timeline(session, parcel.id),
+    )
+
+
+async def counts_by_customer(
+    session: AsyncSession, customer_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[int, int]]:
+    return await repo.counts_by_customer(session, customer_ids)
+
+
+async def recent_summaries(
+    session: AsyncSession, customer_id: uuid.UUID, limit: int = 50
+) -> list[ParcelSummaryOut]:
+    return [
+        ParcelSummaryOut(
+            id=p.id,
+            tracking_code=p.tracking_code,
+            state=p.state,
+            delivery_method=_method(p),
+            updated_at=p.updated_at,
+        )
+        for p in await repo.recent_for_customer(session, customer_id, limit)
+    ]
+
+
+async def counts_by_arrival(
+    session: AsyncSession, arrival_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, int]:
+    return await repo.counts_by_arrival(session, arrival_ids)
