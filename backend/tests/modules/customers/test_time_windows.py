@@ -129,3 +129,29 @@ async def test_couriers_have_no_time_windows(client: AsyncClient, db_session: As
     headers = await headers_for(client, await make_user(db_session, Role.courier))
 
     assert (await client.get(URL, headers=headers)).status_code == 403
+
+
+async def test_times_with_a_utc_offset_are_rejected_not_a_500(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    headers = await headers_for(client, await make_user(db_session, Role.customer))
+
+    res = await client.put(
+        URL,
+        headers=headers,
+        json={"windows": [{"weekday": 4, "start": "08:00:00+01:00", "end": "11:00"}]},
+    )
+
+    assert res.status_code == 422
+    assert res.json()["code"] == "validation_error"
+
+
+def test_problems_are_listed_in_index_order() -> None:
+    windows = [w("09:00", "11:00", date=TODAY + dt.timedelta(days=i)) for i in range(11)]
+    windows[2] = w("09:00", "09:30", date=TODAY + dt.timedelta(days=2))
+    windows[10] = w("09:00", "10:00", date=TODAY + dt.timedelta(days=10))
+
+    with pytest.raises(AppError) as err:
+        validate_windows(windows, TODAY)
+
+    assert [p["index"] for p in err.value.details] == [2, 10]

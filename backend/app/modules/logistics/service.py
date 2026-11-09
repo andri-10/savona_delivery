@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import outbox
 from app.core.clock import clock
+from app.core.db import advisory_xact_lock
 from app.core.errors import AppError
 from app.core.pagination import Page, PageParams
 from app.modules.customers import service as customers_service
@@ -185,6 +186,8 @@ async def add_parcels(
     batch) are reported as duplicates and skipped. Recipients are matched to verified customers
     by email; unmatched parcels stay unlinked until that customer verifies their email."""
     arrival = await _own_arrival(session, courier, arrival_id, lock=True)
+    # Tracking codes are unique per company across all arrivals: serialize the duplicate check.
+    await advisory_xact_lock(session, "parcel-intake", courier.company_name)
     codes = [r.tracking_code for r in rows]
     known = await parcels_service.existing_tracking_codes(session, courier.company_name, codes)
     emails = sorted({r.recipient_email.lower() for r in rows})

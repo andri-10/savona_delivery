@@ -86,7 +86,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done (tests green) · `[!]` blo
 | Blocker | File:line | Note |
 |---|---|---|
 | B1 | backend/app/modules/parcels/schemas.py:77 | Access code format `^\d{6}$` (D13); confirm the TR4 keypad format before field tests. |
-| B1 | backend/app/core/config.py:52 | `TACTILE_ACCESS_CODE_FIELD` unset → None; validator rejects core mission keys (`loop_mission`, `destinations`, `mission_type`). P4: locked TR4 missions on real robots must raise `NotSupported` while it is None. |
+| B1 | backend/app/core/config.py:65 | `TACTILE_ACCESS_CODE_FIELD` unset → None; validator rejects core mission keys (`loop_mission`, `destinations`, `mission_type`). P4: locked TR4 missions on real robots must raise `NotSupported` while it is None. |
 
 ## Problems / notes
 - **docker compose `.env` quirk (fixed 2026-11-06):** compose reads `KEY=   # comment` as the value `"# comment"`. `.env.example` now keeps comments for blank values on their own line, and Settings treats `#…` values as unset. Existing `.env` files still have the old `TACTILE_ACCESS_CODE_FIELD=   # blocker B1…` line: harmless now, but worth moving the comment.
@@ -99,6 +99,15 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done (tests green) · `[!]` blo
   - Contract: shapes unchanged; one description added (parcel intake). `schema.d.ts` regenerated; frontend lint/typecheck/tests green.
   - Assigned robot, stop/shelf, ETA, access-code availability and the admin `robot_id` filter are `TODO(P4)` in `parcels/service.py` (null/false/empty until planning exists).
   - Retry limit (D18) is counted (`attempts`) but enforced by planning in P6.
+
+**P2A verification (2026-11-09):** e2e-verifier "P2A verified": static checks, 220 tests, migrations, contract sync, docker (8 services, frontend image, seed idempotent 5 buildings / 9 destinations), live flow through nginx + Mailpit 94/94 (sign-ups, time-window rules, idempotent announce/intake, duplicates, matching, owner 404s, arrive/cancel/remove 409s, linking on verification, admin filters, building CRUD + 409, outbox rows undispatched). Its extra probes found two 500s, fixed afterwards: time-zone-aware times in time windows (now 422) and two concurrent intakes of one tracking code (`pg_advisory_xact_lock` per company; the loser now reports a duplicate). Also fixed: parallel requests with the same `Idempotency-Key` wait and replay instead of 409; problems sorted by index; `ParcelRemoved` emitted when a courier deletes parcels. 222 tests; race probe re-run on docker: 4×5 parallel same-key announces all 201 with 5 arrivals, 6/6 parallel same-code intakes = one created + one duplicate, no unhandled errors.
+
+**Open review notes (not fixed, decide later):**
+- Duplicate detection is scoped by the courier's self-chosen `company_name` (changeable via `PATCH /me`): a courier could probe another company's tracking codes or dodge its own duplicates by renaming. Consider an admin-managed company list.
+- FK cascades couriers → van_arrivals → parcels: deleting a courier user would delete in-flight/delivered parcels and their history. There is no user deletion endpoint today; revisit before adding one (soft delete).
+- An idempotent replay after the resource was cancelled returns the stored 201 (Stripe-style); documented, not changed.
+- `delete_building` checks for customers without a lock; a concurrent sign-up into that building would end in a FK error (500) instead of 409. Rare admin action; left as is.
+- Linking a parcel to a customer adds no timeline entry (only the `ParcelLinkedToCustomer` event); the intake field `customer_matched` says "admin alerted", but admin alerts arrive with the inbox (part B).
 - **Session environment (2026-11-06, P0.5):** this session ran in a sandbox (VS Code Flatpak) without `docker`; pnpm resolved a different store than `node_modules` was installed with (`pnpm add ... --store-dir ~/.local/share/pnpm/store` worked). Re-run the docker checks on the host.
 - **Open from the P0 safety review (decide later):**
   - (P3/P5) compose takes `ROBOT_MODE` from `.env`, so a `.env` left on `lan` after a field test would make `docker compose up` talk to real robots. Not pinned to `fake` because the definition of done requires switching modes with `.env` only. Proposal for P5: a separate `docker-compose.real.yml`, and robots config pointing at `fake-robot-N:18080` by default.

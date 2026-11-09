@@ -21,7 +21,7 @@ from app.core.pagination import Page, PageParams
 from app.core.state_machine import StateMachine
 from app.modules.customers import service as customers_service
 from app.modules.parcels import repository as repo
-from app.modules.parcels.events import ParcelLinkedToCustomer, ParcelStateChanged
+from app.modules.parcels.events import ParcelLinkedToCustomer, ParcelRemoved, ParcelStateChanged
 from app.modules.parcels.models import Parcel, ParcelEvent
 from app.modules.parcels.schemas import (
     AdminParcelDetailOut,
@@ -173,6 +173,7 @@ async def existing_tracking_codes(
 async def delete_announced(session: AsyncSession, parcel: Parcel) -> None:
     if parcel.state is not ParcelState.ANNOUNCED:
         raise AppError("already_arrived", "This parcel is already at the depot", 409)
+    outbox.add(session, ParcelRemoved(parcel_id=parcel.id, customer_id=parcel.customer_id))
     await session.delete(parcel)
 
 

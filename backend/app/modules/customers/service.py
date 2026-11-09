@@ -339,7 +339,7 @@ def validate_windows(windows: Sequence[TimeWindowIn], today: dt.date) -> None:
             if b.start < a.end:
                 problems.append({"index": j, "reason": "overlap"})
     if problems:
-        raise _invalid_windows(sorted(problems, key=lambda p: str(p["index"])))
+        raise _invalid_windows(sorted(problems, key=lambda p: int(str(p["index"]))))
 
 
 def _window_out(w: TimeWindow) -> TimeWindowOut:

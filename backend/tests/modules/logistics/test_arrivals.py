@@ -189,7 +189,7 @@ async def test_arrived_arrival_cannot_be_cancelled_and_its_parcels_cannot_be_rem
 
 
 async def test_courier_removes_a_mistaken_parcel_before_arrival(
-    client: AsyncClient, courier: dict[str, str]
+    client: AsyncClient, db_session: AsyncSession, courier: dict[str, str]
 ) -> None:
     arrival = await announce(client, courier)
     created = (await add(client, courier, arrival, [row("OK-1"), row("TYPO-1")]))["created"]
@@ -199,6 +199,10 @@ async def test_courier_removes_a_mistaken_parcel_before_arrival(
     assert res.status_code == 204
     detail = (await client.get(f"{ARRIVALS}/{arrival}", headers=courier)).json()
     assert [p["tracking_code"] for p in detail["parcels"]] == ["OK-1"]
+    removed = await db_session.scalar(
+        select(OutboxEvent).where(OutboxEvent.type == "ParcelRemoved")
+    )
+    assert removed is not None and removed.payload["parcel_id"] == created[1]["id"]
 
 
 async def test_couriers_cannot_see_or_touch_other_couriers_arrivals(

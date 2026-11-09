@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from app.core import idempotency
 from app.core.api import IdempotencyKey, reqs
-from app.core.db import SessionDep
+from app.core.db import SessionDep, advisory_xact_lock
 from app.core.errors import error_responses
 from app.core.pagination import Page, PageDep
 from app.modules.identity.deps import CurrentUser, require_role, role_router
@@ -46,6 +46,8 @@ async def _idempotent[T: BaseModel](
             scope, path_params, body.model_dump(mode="json") if body else None
         ),
     )
+    # A parallel request with the same key waits here, then gets the replay instead of a 409.
+    await advisory_xact_lock(session, "idempotency", str(user.id), key)
     replayed = await idempotency.replay(session, req)
     if replayed is not None:
         return replayed

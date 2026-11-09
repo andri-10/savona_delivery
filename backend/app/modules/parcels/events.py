@@ -16,3 +16,11 @@ class ParcelStateChanged:
 class ParcelLinkedToCustomer:
     parcel_id: uuid.UUID
     customer_id: uuid.UUID
+
+
+@dataclass(frozen=True)
+class ParcelRemoved:
+    """Deleted by the courier before arrival (entered by mistake or arrival cancelled)."""
+
+    parcel_id: uuid.UUID
+    customer_id: uuid.UUID | None
