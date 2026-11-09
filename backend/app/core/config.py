@@ -6,6 +6,7 @@ from typing import Literal
 from cryptography.fernet import Fernet
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import make_url
 
 # Keys of the execute_mission body that the B1 access-code field must never overwrite.
 _RESERVED_MISSION_KEYS = {"destinations", "mission_type", "loop_mission"}
@@ -142,7 +143,11 @@ class Settings(BaseSettings):
             self.tactile_token_tr3_2,
             self.tactile_token_tr4_1,
         ]
-        return [s.get_secret_value() for s in secrets if s.get_secret_value()]
+        values = [s.get_secret_value() for s in secrets if s.get_secret_value()]
+        db_password = make_url(self.database_url).password
+        if db_password:
+            values.append(str(db_password))
+        return values
 
 
 @lru_cache

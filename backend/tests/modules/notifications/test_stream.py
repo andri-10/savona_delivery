@@ -350,4 +350,28 @@ async def test_the_stream_closes_itself_after_its_maximum_lifetime(
 
     received = [e async for e in event_stream(ctx, await viewer_of(db_session, owner), None)]
 
-    assert [e.comment for e in received] == ["connected", "heartbeat"]
+    assert [e.comment for e in received] == ["connected"]
+
+
+async def test_heartbeats_keep_coming_while_other_users_events_wake_the_stream(
+    db_session: AsyncSession, stream_ctx: StreamContext
+) -> None:
+    owner = await make_user(db_session)
+    ctx = StreamContext(
+        hub=stream_ctx.hub,
+        sessions=stream_ctx.sessions,
+        settings=StreamSettings(max_seconds=0.5, poll_seconds=0.1, replay_minutes=60),
+    )
+
+    async def busy_neighbours() -> None:
+        while True:
+            ctx.hub.wake()  # events for someone else: nothing to send to this viewer
+            await asyncio.sleep(0.02)
+
+    noise = asyncio.create_task(busy_neighbours())
+    try:
+        received = [e async for e in event_stream(ctx, await viewer_of(db_session, owner), None)]
+    finally:
+        noise.cancel()
+
+    assert [e.comment for e in received].count("heartbeat") >= 3

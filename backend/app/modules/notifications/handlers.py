@@ -70,7 +70,10 @@ async def notify_parcel_state(
             dedupe_key=f"parcel_failed:{ctx.event_id}",  # one per failed attempt
             payload=NotificationPayload(parcel_id=parcel.id),
         )
-    # OUT_FOR_DELIVERY ("on its way" + TR4 code hint) and DELIVERED come with planning (P4).
+    # OUT_FOR_DELIVERY ("on its way") and DELIVERED come with planning (P4). The TR4 access
+    # code itself never goes into a notification, email, outbox payload or stream message:
+    # they are stored, replayed and mailed. The text only says the code can be viewed in the
+    # app (GET /customer/parcels/{id}/access-code).
 
 
 @handles(ParcelLinkedToCustomer)
@@ -124,7 +127,10 @@ async def alert_unmatched_recipient(
 async def email_notification(
     session: AsyncSession, event: NotificationCreated, ctx: HandlerContext
 ) -> None:
-    """Optional email copy (user setting `notify_email`; NOTIFY_EMAIL picks SMTP or log)."""
+    """Optional email copy (user setting `notify_email`; NOTIFY_EMAIL picks SMTP or log).
+
+    Sent inside the handler's transaction: if the commit then fails, the email can go out twice.
+    Acceptable for email only; do not copy this pattern for robot commands (`core/events.py`)."""
     notification = await repo.get_notification(session, event.notification_id, event.user_id)
     if notification is None:
         return

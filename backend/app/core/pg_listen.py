@@ -44,8 +44,8 @@ class PgListener:
             try:
                 await self._listen_until_lost(stop)
                 backoff = 1.0
-            except (OSError, asyncpg.PostgresError, TimeoutError) as exc:
-                # Message only: asyncpg errors never contain the password, but keep it short.
+            except Exception as exc:
+                # Never die (the API's listener is not supervised); class name only.
                 logger.warning("LISTEN connection lost (%s); retrying", type(exc).__name__)
             finally:
                 self.connected.clear()
@@ -71,7 +71,7 @@ class PgListener:
         finally:
             try:
                 await conn.close(timeout=5)
-            except (OSError, asyncpg.PostgresError, TimeoutError):
+            except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError, TimeoutError):
                 conn.terminate()
 
     @staticmethod

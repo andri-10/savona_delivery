@@ -202,3 +202,60 @@ async def test_a_failed_handler_rolls_back_only_its_own_work_and_alone_is_retrie
     assert rec.log == [1]  # the first handler is not run again
     assert rec.second_log == [1]
     assert len(await outbox_rows(db_session, "NobodyListens")) == 1
+
+
+async def test_a_no_retry_handler_runs_once_and_its_failure_gives_the_event_up_at_once(
+    db_session: AsyncSession,
+    dispatcher: Dispatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: FixedClock,
+) -> None:
+    """Robot commands must never be resent automatically (outline §5, robot safety)."""
+    calls: list[int] = []
+
+    async def robot_like(session: AsyncSession, event: Pinged, ctx: HandlerContext) -> None:
+        calls.append(event.n)
+        raise TimeoutError  # e.g. the robot accepted, but the response never arrived
+
+    monkeypatch.setitem(events._event_types, "Pinged", Pinged)
+    monkeypatch.setitem(
+        events._handlers, "Pinged", [RegisteredHandler("tests.robot_like", robot_like, retry=False)]
+    )
+    (event_id,) = await emit(db_session, Pinged("robot", 1))
+
+    await drain(dispatcher)
+    clock.advance(timedelta(hours=1))
+    await drain(dispatcher)
+
+    assert calls == [1]
+    given_up = await row(db_session, event_id)
+    assert given_up.attempts == 1
+    assert given_up.failed_at is not None
+    assert given_up.next_attempt_at is None
+    (alert,) = await outbox_rows(db_session, "AdminAlertRaised")
+    assert alert.payload["event_id"] == event_id
+
+
+def test_handlers_declare_no_retry_through_the_decorator() -> None:
+    @events.handles(NobodyListens, retry=False)
+    async def once(session: AsyncSession, event: NobodyListens, ctx: HandlerContext) -> None:
+        return None
+
+    try:
+        (registered,) = events.handlers_for("NobodyListens")
+        assert registered.retry is False
+    finally:
+        events._handlers.pop("NobodyListens")
+
+
+async def test_the_dispatcher_stops_between_events_when_asked(
+    db_session: AsyncSession, dispatcher: Dispatcher, rec: Recorder
+) -> None:
+    import asyncio
+
+    await emit(db_session, Pinged("a", 1), Pinged("b", 2))
+    stop = asyncio.Event()
+    stop.set()
+
+    assert await dispatcher.run_once(stop) == 0
+    assert rec.log == []

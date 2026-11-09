@@ -11,6 +11,7 @@ window.
 """
 
 import asyncio
+import contextlib
 import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager
@@ -231,6 +232,7 @@ async def event_stream(
     deadline = loop.time() + ctx.settings.max_seconds
     cursor: int | None = None
     yield ServerSentEvent(comment="connected", retry=ctx.settings.retry_ms)
+    last_output = loop.time()
     with ctx.hub.subscribe() as wake:
         while not ctx.hub.closing:
             wake.clear()  # before reading: a wake-up during the read triggers another read
@@ -244,17 +246,20 @@ async def event_stream(
                     event=message.type,  # type: ignore[attr-defined]  # every message has one
                     data=message,
                 )
+                last_output = loop.time()
             if more:
                 continue
+            # Heartbeat after poll_seconds without output, even while other users' events
+            # keep waking this stream.
+            if loop.time() - last_output >= ctx.settings.poll_seconds:
+                yield ServerSentEvent(comment="heartbeat")
+                last_output = loop.time()
             remaining = deadline - loop.time()
             if remaining <= 0:
                 return
-            try:
-                await asyncio.wait_for(
-                    wake.wait(), timeout=min(ctx.settings.poll_seconds, remaining)
-                )
-            except TimeoutError:
-                yield ServerSentEvent(comment="heartbeat")
+            until_heartbeat = ctx.settings.poll_seconds - (loop.time() - last_output)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(wake.wait(), timeout=min(until_heartbeat, remaining))
 
 
 async def to_viewer(

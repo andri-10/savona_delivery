@@ -10,8 +10,11 @@
 - **Retries.** A failing handler does not block other aggregates. The event is retried with
   exponential backoff; after `max_attempts` it is given up (`failed_at`) and an admin alert is
   raised. Errors are stored as handler + exception class, never raw messages.
+- **No retry for robot side effects.** Handlers registered with `retry=False` are never run a
+  second time: their failure gives the event up immediately (see `app/core/events.py`).
 - **Single instance.** The worker holds a Postgres advisory lock (see `__main__`), so this loop
-  is the only writer of `dispatched_at` and of stream entries.
+  is the only writer of `dispatched_at` and of stream entries. The lock is checked every few
+  seconds, not fenced per write: robot commands must additionally claim their row (P4).
 """
 
 import asyncio
@@ -65,7 +68,7 @@ class Dispatcher:
     async def run(self, stop: asyncio.Event, wake: asyncio.Event, poll_seconds: float) -> None:
         while not stop.is_set():
             wake.clear()
-            handled = await self.run_once()
+            handled = await self.run_once(stop)
             if handled >= self._batch_size:
                 continue  # more may be waiting
             waiters = [asyncio.ensure_future(stop.wait()), asyncio.ensure_future(wake.wait())]
@@ -75,12 +78,15 @@ class Dispatcher:
                 for waiter in waiters:
                     waiter.cancel()
 
-    async def run_once(self) -> int:
-        """Dispatch one batch of due events; returns how many were attempted."""
+    async def run_once(self, stop: asyncio.Event | None = None) -> int:
+        """Dispatch one batch of due events; returns how many were attempted. Stops between
+        events once `stop` is set (shutdown or lost worker lock)."""
         rows = await self._claim()
         held_back: set[str] = set()
         attempted = 0
         for row in rows:
+            if stop is not None and stop.is_set():
+                break
             if row.aggregate_key is not None and row.aggregate_key in held_back:
                 continue
             attempted += 1
@@ -112,6 +118,7 @@ class Dispatcher:
 
     async def _dispatch(self, row: Row[Any]) -> bool:
         failures: list[str] = []
+        retryable = True
         handlers = events.handlers_for(row.type)
         if handlers:
             try:
@@ -124,14 +131,19 @@ class Dispatcher:
                     try:
                         await self._run_handler(row.id, handler, event)
                     except Exception as exc:
-                        logger.exception(
-                            "Handler %s failed for outbox event #%s (%s)",
+                        # Class name only: exception text may hold addresses, URLs or secrets
+                        # the log redaction does not know. The traceback is DEBUG-only.
+                        logger.error(
+                            "Handler %s failed for outbox event #%s (%s): %s",
                             handler.name,
                             row.id,
                             row.type,
+                            type(exc).__name__,
                         )
+                        logger.debug("Handler traceback", exc_info=True)
                         failures.append(f"{handler.name}: {type(exc).__name__}")
-        await self._finish(row.id, failures)
+                        retryable &= handler.retry
+        await self._finish(row.id, failures, retryable=retryable)
         return not failures
 
     async def _run_handler(self, event_id: int, handler: RegisteredHandler, event: Any) -> None:
@@ -146,7 +158,7 @@ class Dispatcher:
                 return  # done before a crash or a lost "dispatched" update
             await handler.func(session, event, HandlerContext(event_id, self._notifier))
 
-    async def _finish(self, event_id: int, failures: list[str]) -> None:
+    async def _finish(self, event_id: int, failures: list[str], *, retryable: bool) -> None:
         async with self._sessions() as session, session.begin():
             row = await session.get(
                 OutboxEvent, event_id, with_for_update=True, populate_existing=True
@@ -160,7 +172,7 @@ class Dispatcher:
                 return
             row.attempts += 1
             row.last_error = "; ".join(failures)[:500]
-            if row.attempts < self._max_attempts:
+            if retryable and row.attempts < self._max_attempts:
                 delay = min(self._retry_base * 2 ** (row.attempts - 1), self._max_retry)
                 row.next_attempt_at = now + timedelta(seconds=delay)
                 return

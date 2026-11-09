@@ -6,6 +6,16 @@
 Handlers run in the worker, each in its own transaction, at least once: they must be
 idempotent (check the current state before changing it). A handler that changes state emits
 its own events with `outbox.add`; handlers never call each other.
+
+**Side effects outside the database.** The `HandlerRun` dedupe row commits together with the
+handler's own transaction, so an external call that succeeded right before a rollback, timeout
+or crash *will* run again. That is fine for email (at worst a duplicate), never for robots:
+- `execute_mission` (and any other robot command) is never called from a retried handler.
+  Register such handlers with `retry=False` (a failure gives the event up at once and alerts the
+  admin) and claim the work in its own committed transaction first (e.g. mission
+  PLANNED → DISPATCHING, then call the robot outside any open transaction, then record the
+  result); a redelivered event that finds DISPATCHING never sends again.
+- Better: a dedicated orchestrator/dispatch task owns robot calls and events only wake it.
 """
 
 from collections.abc import Awaitable, Callable
@@ -31,13 +41,14 @@ type Handler = Callable[[AsyncSession, Any, HandlerContext], Awaitable[None]]
 class RegisteredHandler:
     name: str
     func: Handler
+    retry: bool = True  # False: a failure gives the event up at once (robot side effects)
 
 
 _event_types: dict[str, type[Any]] = {}
 _handlers: dict[str, list[RegisteredHandler]] = {}
 
 
-def handles[F: Handler](*event_types: type[Any]) -> Callable[[F], F]:
+def handles[F: Handler](*event_types: type[Any], retry: bool = True) -> Callable[[F], F]:
     def register(func: F) -> F:
         name = f"{func.__module__}.{func.__qualname__}"
         for event_type in event_types:
@@ -47,7 +58,7 @@ def handles[F: Handler](*event_types: type[Any]) -> Callable[[F], F]:
             registered = _handlers.setdefault(event_type.__name__, [])
             if any(h.name == name for h in registered):
                 raise ValueError(f"{name} is registered twice for {event_type.__name__}")
-            registered.append(RegisteredHandler(name, func))
+            registered.append(RegisteredHandler(name, func, retry))
         return func
 
     return register

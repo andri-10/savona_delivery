@@ -25,8 +25,14 @@ from app.workers.dispatcher import Dispatcher
 logger = logging.getLogger("app.workers")
 
 WORKER_LOCK_ID = 4242
-STANDBY_RETRY_S = 5
-LOCK_CHECK_S = 10
+# The active worker notices a lost lock within LOCK_CHECK_S + LOCK_CHECK_TIMEOUT_S; a standby
+# retries less often than that, so the two rarely overlap. (Not a fence: see dispatcher docs.)
+LOCK_CHECK_S = 2
+LOCK_CHECK_TIMEOUT_S = 5
+STANDBY_RETRY_S = 15
+# Session-level advisory lock and LISTEN need a direct (session-mode) Postgres connection, not
+# a transaction-pooling proxy such as pgbouncer in transaction mode.
+DB_ERRORS = (OSError, asyncpg.PostgresError, asyncpg.InterfaceError, TimeoutError)
 
 
 async def _wait(stop: asyncio.Event, seconds: float) -> None:
@@ -46,7 +52,7 @@ async def acquire_worker_lock(dsn: str, stop: asyncio.Event) -> asyncpg.Connecti
             if not announced:
                 logger.warning("Another worker holds the lock; waiting as standby")
                 announced = True
-        except (OSError, asyncpg.PostgresError, TimeoutError) as exc:
+        except DB_ERRORS as exc:
             logger.warning("Cannot reach the database (%s); retrying", type(exc).__name__)
         if conn is not None:
             await conn.close()
@@ -56,13 +62,22 @@ async def acquire_worker_lock(dsn: str, stop: asyncio.Event) -> asyncpg.Connecti
 
 async def watch_lock(conn: asyncpg.Connection, stop: asyncio.Event) -> None:
     """Losing the lock connection means another worker may take over: stop at once."""
-    while not stop.is_set():
-        await _wait(stop, LOCK_CHECK_S)
-        try:
-            await conn.execute("SELECT 1", timeout=10)
-        except (OSError, asyncpg.PostgresError, TimeoutError):
-            logger.error("Lost the worker lock connection; stopping")
-            stop.set()
+    try:
+        while not stop.is_set():
+            await _wait(stop, LOCK_CHECK_S)
+            held = await conn.fetchval(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = $1 "
+                "AND pid = pg_backend_pid() AND granted",
+                WORKER_LOCK_ID,
+                timeout=LOCK_CHECK_TIMEOUT_S,
+            )
+            if not held:
+                logger.error("The worker lock is no longer held; stopping")
+                return
+    except DB_ERRORS as exc:
+        logger.error("Lost the worker lock connection (%s); stopping", type(exc).__name__)
+    finally:
+        stop.set()
 
 
 async def supervise(name: str, run: Callable[[], Awaitable[None]], stop: asyncio.Event) -> None:
@@ -72,24 +87,21 @@ async def supervise(name: str, run: Callable[[], Awaitable[None]], stop: asyncio
         try:
             await run()
             return
-        except Exception:
-            logger.exception("Worker task %s crashed; restarting in %.0f s", name, backoff)
+        except Exception as exc:
+            logger.error(
+                "Worker task %s crashed (%s); restarting in %.0f s",
+                name,
+                type(exc).__name__,
+                backoff,
+            )
+            logger.debug("Worker task traceback", exc_info=True)
             await _wait(stop, backoff)
             backoff = min(backoff * 2, 60)
 
 
-async def run() -> None:
+async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -> None:
+    """Run the worker tasks while this process holds the lock; returns when `stop` is set."""
     settings = get_settings()
-    stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, stop.set)
-
-    dsn = asyncpg_dsn(settings.database_url)
-    lock_conn = await acquire_worker_lock(dsn, stop)
-    if lock_conn is None:
-        return
-    logger.info("Worker started (outbox dispatcher)")
     wake = asyncio.Event()
     dispatcher = Dispatcher(
         get_sessionmaker(),
@@ -109,8 +121,40 @@ async def run() -> None:
             watch_lock(lock_conn, stop),
         )
     finally:
-        with contextlib.suppress(OSError, asyncpg.PostgresError, TimeoutError):
+        stop.set()
+        with contextlib.suppress(*DB_ERRORS):
             await lock_conn.close(timeout=5)
+
+
+async def _relay(source: asyncio.Event, target: asyncio.Event) -> None:
+    await source.wait()
+    target.set()
+
+
+async def run() -> None:
+    shutdown = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, shutdown.set)
+
+    dsn = asyncpg_dsn(get_settings().database_url)
+    try:
+        # A lost lock (DB restart, failover, killed connection) sends the worker back to
+        # standby instead of ending the process: it takes the lock again when it can.
+        while not shutdown.is_set():
+            lock_conn = await acquire_worker_lock(dsn, shutdown)
+            if lock_conn is None:
+                break
+            logger.info("Worker started (outbox dispatcher)")
+            term = asyncio.Event()  # this term ends on shutdown or when the lock is lost
+            relay = asyncio.create_task(_relay(shutdown, term))
+            try:
+                await _serve(dsn, lock_conn, term)
+            finally:
+                relay.cancel()
+            if not shutdown.is_set():
+                logger.warning("Worker lost its lock; back to standby")
+    finally:
         await dispose_engine()
         logger.info("Worker stopped")
 
