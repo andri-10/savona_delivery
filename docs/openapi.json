@@ -5395,6 +5395,7 @@
           "customer"
         ],
         "summary": "Mark one notification as read",
+        "description": "Idempotent: an already read notification keeps its first `read_at`.",
         "operationId": "customer_mark_notification_read",
         "security": [
           {
@@ -5489,8 +5490,52 @@
           "customer"
         ],
         "summary": "SSE: own parcel updates, assigned robot positions, new notifications",
-        "description": "Robot positions only for robots carrying the caller's parcels while OUT_FOR_DELIVERY. Supports `Last-Event-ID`. Closed by the server after at most 15 min; reconnect with a fresh stream token.",
+        "description": "Robot positions only for robots carrying the caller's parcels while OUT_FOR_DELIVERY. Each event has an `id`; resume with `Last-Event-ID` or `?last_event_id=`. A `: heartbeat` comment every 15 s. Closed by the server after at most 15 min, or at once when the password is reset; reconnect with a fresh stream token.",
         "operationId": "customer_stream",
+        "security": [
+          {
+            "StreamToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "last_event_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`id` of the last event received, for a new EventSource after a fresh stream token. Resumes within the last hour; older or unknown ids start live.",
+              "title": "Last Event Id"
+            },
+            "description": "`id` of the last event received, for a new EventSource after a fresh stream token. Resumes within the last hour; older or unknown ids start live."
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sent by the browser when EventSource reconnects by itself.",
+              "title": "Last-Event-Id"
+            },
+            "description": "Sent by the browser when EventSource reconnects by itself."
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -5508,6 +5553,9 @@
                             "$ref": "#/components/schemas/ParcelUpdatedEvent"
                           },
                           {
+                            "$ref": "#/components/schemas/ParcelRemovedEvent"
+                          },
+                          {
                             "$ref": "#/components/schemas/RobotPositionEvent"
                           },
                           {
@@ -5518,6 +5566,7 @@
                           "propertyName": "type",
                           "mapping": {
                             "parcel.updated": "#/components/schemas/ParcelUpdatedEvent",
+                            "parcel.removed": "#/components/schemas/ParcelRemovedEvent",
                             "robot.position": "#/components/schemas/RobotPositionEvent",
                             "notification.created": "#/components/schemas/NotificationCreatedEvent"
                           }
@@ -5594,11 +5643,6 @@
             }
           }
         },
-        "security": [
-          {
-            "StreamToken": []
-          }
-        ],
         "x-requirements": [
           "EV-2",
           "CU-1",
@@ -5613,7 +5657,52 @@
           "admin"
         ],
         "summary": "SSE: parcels, robots, missions, planning runs and alerts",
+        "description": "Each event has an `id`; resume with `Last-Event-ID` or `?last_event_id=`. A `: heartbeat` comment every 15 s; closed by the server after at most 15 min.",
         "operationId": "admin_stream",
+        "security": [
+          {
+            "StreamToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "last_event_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`id` of the last event received, for a new EventSource after a fresh stream token. Resumes within the last hour; older or unknown ids start live.",
+              "title": "Last Event Id"
+            },
+            "description": "`id` of the last event received, for a new EventSource after a fresh stream token. Resumes within the last hour; older or unknown ids start live."
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sent by the browser when EventSource reconnects by itself.",
+              "title": "Last-Event-Id"
+            },
+            "description": "Sent by the browser when EventSource reconnects by itself."
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -5629,6 +5718,9 @@
                         "oneOf": [
                           {
                             "$ref": "#/components/schemas/AdminParcelUpdatedEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/ParcelRemovedEvent"
                           },
                           {
                             "$ref": "#/components/schemas/RobotUpdatedEvent"
@@ -5650,6 +5742,7 @@
                           "propertyName": "type",
                           "mapping": {
                             "admin.parcel.updated": "#/components/schemas/AdminParcelUpdatedEvent",
+                            "parcel.removed": "#/components/schemas/ParcelRemovedEvent",
                             "robot.updated": "#/components/schemas/RobotUpdatedEvent",
                             "robot.position": "#/components/schemas/RobotPositionEvent",
                             "mission.updated": "#/components/schemas/MissionUpdatedEvent",
@@ -5729,11 +5822,6 @@
             }
           }
         },
-        "security": [
-          {
-            "StreamToken": []
-          }
-        ],
         "x-requirements": [
           "AD-1",
           "AD-4",
@@ -6310,7 +6398,8 @@
           "dispatch_failed",
           "plan_rejected",
           "unmatched_recipient",
-          "retry_limit_reached"
+          "retry_limit_reached",
+          "event_handler_failed"
         ],
         "title": "AlertCode"
       },
@@ -8170,6 +8259,7 @@
         "type": "string",
         "enum": [
           "parcel_at_depot",
+          "parcel_removed",
           "parcel_on_its_way",
           "robot_at_stop",
           "parcel_delivered",
@@ -8565,6 +8655,27 @@
         ],
         "title": "ParcelIntakeRow",
         "description": "One parcel, flat so it maps 1:1 to a CSV line:\n`tracking_code,recipient_email,requires_locked,weight_kg`."
+      },
+      "ParcelRemovedEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "parcel.removed",
+            "title": "Type",
+            "default": "parcel.removed"
+          },
+          "parcel_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Parcel Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "parcel_id"
+        ],
+        "title": "ParcelRemovedEvent",
+        "description": "The courier deleted the parcel before arrival: drop it from lists and caches."
       },
       "ParcelState": {
         "type": "string",

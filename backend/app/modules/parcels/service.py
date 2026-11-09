@@ -9,6 +9,7 @@ Every state entered is recorded in the timeline and emitted as `ParcelStateChang
 
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -173,8 +174,40 @@ async def existing_tracking_codes(
 async def delete_announced(session: AsyncSession, parcel: Parcel) -> None:
     if parcel.state is not ParcelState.ANNOUNCED:
         raise AppError("already_arrived", "This parcel is already at the depot", 409)
-    outbox.add(session, ParcelRemoved(parcel_id=parcel.id, customer_id=parcel.customer_id))
+    outbox.add(
+        session,
+        ParcelRemoved(
+            parcel_id=parcel.id,
+            customer_id=parcel.customer_id,
+            tracking_code=parcel.tracking_code,
+            courier_company=parcel.courier_company,
+        ),
+    )
     await session.delete(parcel)
+
+
+@dataclass(frozen=True)
+class ParcelBrief:
+    """What event handlers need to know about a parcel's current state."""
+
+    id: uuid.UUID
+    tracking_code: str
+    courier_company: str
+    state: ParcelState
+    customer_id: uuid.UUID | None
+
+
+async def brief(session: AsyncSession, parcel_id: uuid.UUID) -> ParcelBrief | None:
+    parcel = await repo.get(session, parcel_id, fresh=True)
+    if parcel is None:
+        return None
+    return ParcelBrief(
+        id=parcel.id,
+        tracking_code=parcel.tracking_code,
+        courier_company=parcel.courier_company,
+        state=parcel.state,
+        customer_id=parcel.customer_id,
+    )
 
 
 # ---------- views ----------
@@ -238,6 +271,25 @@ async def get_for_customer(
         robot=None,  # TODO(P4): assigned robot, stop and shelf
         access_code_available=False,  # TODO(P4): TR4 missions after departure
     )
+
+
+async def customer_snapshot(
+    session: AsyncSession, parcel_id: uuid.UUID, customer_id: uuid.UUID
+) -> CustomerParcelOut | None:
+    """Current state for the customer stream; None unless the parcel belongs to `customer_id`."""
+    parcel = await repo.get(session, parcel_id, fresh=True)
+    if parcel is None or parcel.customer_id != customer_id:
+        return None
+    building = await customers_service.building_name_for_customer(session, customer_id)
+    return _customer_out(parcel, building)
+
+
+async def admin_snapshot(session: AsyncSession, parcel_id: uuid.UUID) -> AdminParcelOut | None:
+    parcel = await repo.get(session, parcel_id, fresh=True)
+    if parcel is None:
+        return None
+    (row,) = await _admin_out(session, [parcel])
+    return row
 
 
 async def _admin_out(session: AsyncSession, parcels: Sequence[Parcel]) -> list[AdminParcelOut]:

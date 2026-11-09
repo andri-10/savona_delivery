@@ -11,16 +11,28 @@ class ParcelStateChanged:
     to_state: str
     at: datetime
 
+    def aggregate_key(self) -> str:
+        return f"parcel:{self.parcel_id}"
+
 
 @dataclass(frozen=True)
 class ParcelLinkedToCustomer:
     parcel_id: uuid.UUID
     customer_id: uuid.UUID
 
+    def aggregate_key(self) -> str:
+        return f"parcel:{self.parcel_id}"
+
 
 @dataclass(frozen=True)
 class ParcelRemoved:
-    """Deleted by the courier before arrival (entered by mistake or arrival cancelled)."""
+    """Deleted by the courier before arrival (entered by mistake or arrival cancelled). The row
+    is gone, so the event carries what the customer's notification needs."""
 
     parcel_id: uuid.UUID
     customer_id: uuid.UUID | None
+    tracking_code: str | None = None  # None only in events written before P2B
+    courier_company: str | None = None
+
+    def aggregate_key(self) -> str:
+        return f"parcel:{self.parcel_id}"

@@ -46,6 +46,14 @@ class Settings(BaseSettings):
     fernet_key: SecretStr = SecretStr("")
     cors_origins: str = "http://localhost:5173"
 
+    # events and SSE
+    outbox_poll_seconds: float = 0.5
+    outbox_max_attempts: int = 5
+    outbox_retry_base_seconds: float = 5
+    stream_max_seconds: float = 900
+    stream_poll_seconds: float = 15
+    stream_replay_minutes: float = 60
+
     # email
     notify_email: Literal["off", "smtp"] = "smtp"
     smtp_host: str = "localhost"

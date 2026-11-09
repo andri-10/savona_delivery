@@ -5,6 +5,7 @@ import asyncio
 import os
 import re
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 import pytest
@@ -52,6 +53,13 @@ from app.adapters.notify.factory import get_notifier  # noqa: E402
 from app.core.clock import FixedClock, reset_clock, set_clock  # noqa: E402
 from app.core.db import dispose_engine, get_session  # noqa: E402
 from app.main import create_app  # noqa: E402
+from app.modules.notifications.router import (  # noqa: E402
+    get_stream_sessions,
+    get_stream_settings,
+)
+from app.modules.notifications.stream import StreamSettings  # noqa: E402
+from app.workers import handlers as _handlers  # noqa: E402, F401  # registers event handlers
+from app.workers.dispatcher import Dispatcher, SessionFactory  # noqa: E402
 
 FROZEN_NOW = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
 
@@ -134,21 +142,66 @@ def mail() -> RecordingNotifier:
 
 
 @pytest.fixture
-def app(db_session: AsyncSession, mail: RecordingNotifier, clock: FixedClock) -> FastAPI:
+def db_lock() -> asyncio.Lock:
+    """SSE streams read concurrently with the end of the request that opened them; in tests both
+    use the one test connection, so they take turns."""
+    return asyncio.Lock()
+
+
+# Streams in tests end after a short time so the buffered ASGI response completes.
+TEST_STREAM_SETTINGS = StreamSettings(max_seconds=0.3, poll_seconds=0.05, replay_minutes=60)
+
+
+@pytest.fixture
+def app(
+    db_session: AsyncSession, db_lock: asyncio.Lock, mail: RecordingNotifier, clock: FixedClock
+) -> FastAPI:
     app = create_app()
 
     async def _session_override() -> AsyncIterator[AsyncSession]:
         # Same contract as get_session: commit on success, roll back on error (to the savepoint).
         try:
             yield db_session
-            await db_session.commit()
+            async with db_lock:
+                await db_session.commit()
         except BaseException:
-            await db_session.rollback()
+            async with db_lock:
+                await db_session.rollback()
             raise
+
+    @asynccontextmanager
+    async def _stream_session() -> AsyncIterator[AsyncSession]:
+        async with db_lock:
+            yield db_session
 
     app.dependency_overrides[get_session] = _session_override
     app.dependency_overrides[get_notifier] = lambda: mail
+    app.dependency_overrides[get_stream_sessions] = lambda: _stream_session
+    app.dependency_overrides[get_stream_settings] = lambda: TEST_STREAM_SETTINGS
     return app
+
+
+@pytest.fixture
+def worker_sessions(db_session: AsyncSession) -> SessionFactory:
+    """Sessions for the dispatcher on the test connection: their commits are savepoints."""
+    conn = db_session.bind
+
+    @asynccontextmanager
+    async def sessions() -> AsyncIterator[AsyncSession]:
+        session = AsyncSession(
+            bind=conn, join_transaction_mode="create_savepoint", expire_on_commit=False
+        )
+        try:
+            yield session
+        finally:
+            await session.close()
+
+    return sessions
+
+
+@pytest.fixture
+def dispatcher(worker_sessions: SessionFactory, mail: RecordingNotifier) -> Dispatcher:
+    return Dispatcher(worker_sessions, mail, max_attempts=3, retry_base_seconds=10)
 
 
 @pytest.fixture

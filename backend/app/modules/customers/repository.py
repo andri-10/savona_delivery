@@ -12,6 +12,18 @@ async def get_building(session: AsyncSession, building_id: uuid.UUID) -> Buildin
     return await session.get(Building, building_id)
 
 
+async def lock_building(
+    session: AsyncSession, building_id: uuid.UUID, *, exclusive: bool
+) -> Building | None:
+    """Row lock that orders building deletion against sign-ups/moves into that building:
+    `exclusive` (delete) waits for and blocks `FOR KEY SHARE` (customer insert/update)."""
+    query = (
+        select(Building).where(Building.id == building_id).execution_options(populate_existing=True)
+    )
+    query = query.with_for_update() if exclusive else query.with_for_update(key_share=True)
+    return await session.scalar(query)
+
+
 async def get_building_by_name(session: AsyncSession, name: str) -> Building | None:
     return await session.scalar(select(Building).where(func.lower(Building.name) == name.lower()))
 
@@ -55,6 +67,10 @@ async def get_customer(session: AsyncSession, customer_id: uuid.UUID) -> Custome
 
 async def get_customer_by_user(session: AsyncSession, user_id: uuid.UUID) -> Customer | None:
     return await session.scalar(select(Customer).where(Customer.user_id == user_id))
+
+
+async def user_id_for_customer(session: AsyncSession, customer_id: uuid.UUID) -> uuid.UUID | None:
+    return await session.scalar(select(Customer.user_id).where(Customer.id == customer_id))
 
 
 async def customer_ids_by_user(

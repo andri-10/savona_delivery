@@ -2,6 +2,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.customers import repository as customers_repo
 from app.modules.identity.schemas import Role
 from tests.factories import headers_for, make_building, make_destination, make_user
 
@@ -106,6 +107,30 @@ async def test_building_in_use_cannot_be_deleted(
     assert res.status_code == 409
     assert res.json()["code"] == "building_in_use"
     assert res.json()["details"] == {"customer_count": 1}
+
+
+async def test_a_customer_the_count_did_not_see_still_gives_409_instead_of_500(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    admin: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2A review: a sign-up committing between the count and the delete hit the foreign key."""
+    building = await make_building(db_session)
+    await make_user(db_session, Role.customer, building=building)
+    url = f"{ADMIN_BUILDINGS}/{building.id}"
+
+    async def nobody(*_: object) -> dict[object, int]:
+        return {}
+
+    monkeypatch.setattr(customers_repo, "customer_counts", nobody)
+
+    res = await client.delete(url, headers=admin)
+
+    assert res.status_code == 409
+    assert res.json()["code"] == "building_in_use"
+    assert res.json()["details"] == {"customer_count": None}
+    assert (await client.get(url, headers=admin)).status_code == 200
 
 
 async def test_unused_building_is_deleted(

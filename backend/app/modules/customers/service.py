@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import outbox
@@ -167,19 +168,30 @@ async def update_building(
     return await get_building_admin(session, building.id)
 
 
+def _building_in_use(customer_count: int | None) -> AppError:
+    return AppError(
+        "building_in_use",
+        "Customers have this building; move them first",
+        409,
+        {"customer_count": customer_count},
+    )
+
+
 async def delete_building(session: AsyncSession, building_id: uuid.UUID) -> None:
-    building = await repo.get_building(session, building_id)
+    # The exclusive lock waits for sign-ups/moves into this building that are in flight, so
+    # the count below sees them; later ones wait for us and then find no building (422).
+    building = await repo.lock_building(session, building_id, exclusive=True)
     if building is None:
         raise _building_not_found()
     in_use = (await repo.customer_counts(session, [building.id])).get(building.id, 0)
     if in_use:
-        raise AppError(
-            "building_in_use",
-            f"{in_use} customer(s) have this building; move them first",
-            409,
-            {"customer_count": in_use},
-        )
-    await session.delete(building)
+        raise _building_in_use(in_use)
+    try:
+        async with session.begin_nested():
+            await session.delete(building)
+    except IntegrityError as exc:
+        # Still referenced (a row the count could not see): a conflict, not a server error.
+        raise _building_in_use(None) from exc
 
 
 async def buildings_for_destinations(
@@ -223,7 +235,7 @@ async def create_customer(
     display_name: str,
     phone: str | None,
 ) -> Customer:
-    if await repo.get_building(session, building_id) is None:
+    if await repo.lock_building(session, building_id, exclusive=False) is None:
         raise _unknown_building(building_id)
     customer = Customer(
         user_id=user_id, building_id=building_id, display_name=display_name, phone=phone
@@ -241,6 +253,10 @@ async def require_customer(session: AsyncSession, user_id: uuid.UUID) -> Custome
     if customer is None:
         raise AppError("not_found", "Customer profile not found", 404)
     return customer
+
+
+async def user_id_for_customer(session: AsyncSession, customer_id: uuid.UUID) -> uuid.UUID | None:
+    return await repo.user_id_for_customer(session, customer_id)
 
 
 async def customer_ids_by_user(
@@ -272,7 +288,7 @@ async def update_profile(
 ) -> None:
     customer = await require_customer(session, user_id)
     if building_id is not None and building_id != customer.building_id:
-        if await repo.get_building(session, building_id) is None:
+        if await repo.lock_building(session, building_id, exclusive=False) is None:
             raise _unknown_building(building_id)
         customer.building_id = building_id
     if display_name is not None:

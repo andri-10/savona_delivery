@@ -21,8 +21,9 @@ async def page(
     return list(rows), int(total or 0)
 
 
-async def get(session: AsyncSession, parcel_id: uuid.UUID) -> Parcel | None:
-    return await session.get(Parcel, parcel_id)
+async def get(session: AsyncSession, parcel_id: uuid.UUID, *, fresh: bool = False) -> Parcel | None:
+    """`fresh` reloads from the database even if the session already holds the object."""
+    return await session.get(Parcel, parcel_id, populate_existing=fresh)
 
 
 async def for_arrival(session: AsyncSession, van_arrival_id: uuid.UUID) -> list[Parcel]:
