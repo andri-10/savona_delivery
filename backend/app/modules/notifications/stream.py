@@ -81,8 +81,8 @@ ALERT_TEXT = {
     AlertCode.retry_limit_reached: "A parcel reached the delivery retry limit.",
     AlertCode.event_handler_failed: "A background step failed repeatedly and was given up; "
     "see the worker log.",
-    AlertCode.mission_aborted: "A mission was stopped or given up; its parcels are back in the "
-    "depot list. Check where the robot and its load are.",
+    AlertCode.mission_aborted: "A mission was stopped or given up. Parcels on board stay FAILED "
+    "until the robot is back at its depot; check where the robot and its load are.",
 }
 
 

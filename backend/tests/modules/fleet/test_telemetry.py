@@ -433,3 +433,55 @@ def test_robot_error_messages_lose_urls_and_addresses() -> None:
     assert "fe80" not in sanitize_robot_text("link fe80::1ff:fe23:4567:890a down")
     assert "abcdef" not in sanitize_robot_text("token abcdefABCDEF0123456789abcdef rejected")
     assert len(sanitize_robot_text("too long " * 60)) == 200
+
+
+async def test_a_parcel_held_on_another_robot_is_not_released_by_this_one(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    telemetry: Telemetry,
+    clock: FixedClock,
+    dispatcher: Dispatcher,
+) -> None:
+    """Aborted on robot A, later put on robot B and aborted there too: only B coming home
+    releases it."""
+    from app.modules.fleet.models import MissionStopParcel
+    from app.modules.fleet.schemas import MissionType
+    from tests.factories import make_building, make_robot, make_user
+    from tests.modules.notifications.helpers import parcel_at_depot
+
+    a, b = await make_robot(db_session), await make_robot(db_session)
+    a_id, b_id = a.id, b.id
+    customer = await make_user(db_session, building=await make_building(db_session))
+    parcel_id, _, _ = await parcel_at_depot(client, db_session, customer, code="HELD-ON-B")
+    pid = uuid.UUID(parcel_id)
+    for robot, minutes_ago in ((a, 30), (b, 5)):
+        m = Mission(
+            robot_id=robot.id,
+            type=MissionType.delivery,
+            state=MissionState.ABORTED,
+            created_at=clock.now() - timedelta(minutes=minutes_ago),
+            finished_at=clock.now() - timedelta(minutes=minutes_ago - 1),
+        )
+        db_session.add(m)
+        await db_session.flush()
+        stop = MissionStop(mission_id=m.id, seq=1, destination_id=robot.return_destination_id)
+        db_session.add(stop)
+        await db_session.flush()
+        db_session.add(MissionStopParcel(stop_id=stop.id, parcel_id=pid))
+    await db_session.execute(update(Parcel).where(Parcel.id == pid).values(state="FAILED"))
+    await db_session.commit()
+    home = RobotStatus.model_validate(status(x=DEPOT_XY[0], y=DEPOT_XY[1]).model_dump())
+
+    await telemetry.apply(a_id, home, clock.now())  # robot A idle at its depot
+    await drain(dispatcher)
+    db_session.expire_all()
+    assert await db_session.scalar(select(Parcel.state).where(Parcel.id == pid)) is (
+        ParcelState.FAILED
+    )
+
+    await telemetry.apply(b_id, home, clock.now())  # robot B, which has it, is back
+    await drain(dispatcher)
+    db_session.expire_all()
+    assert await db_session.scalar(select(Parcel.state).where(Parcel.id == pid)) is (
+        ParcelState.AT_DEPOT
+    )

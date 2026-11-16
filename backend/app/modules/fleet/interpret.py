@@ -53,6 +53,9 @@ class MissionView:
     stops: tuple[StopView, ...]
     claimed_at: datetime | None
     stop_requested: bool = False
+    # (x, y) of the last destination: the return point for a delivery, the charger for a
+    # parking mission. A mission is only finished there.
+    end_point: tuple[float, float] | None = None
 
     @property
     def active(self) -> bool:
@@ -181,7 +184,7 @@ def interpret(
         return _no_answer(prev, at, mission, rules)
 
     out = Interpretation(robot_state=prev.state, battery_low_reported=prev.battery_low_reported)
-    ours = mission is not None and _runs(curr, mission)
+    ours = mission is not None and _runs(curr, mission, rules)
     healthy = curr.healthy
 
     if not healthy and prev.state is not RobotState.ERROR:
@@ -282,9 +285,9 @@ def _mission_progress(
         and curr.wait_remaining_time > 0
     ):
         out.facts.append(Arrived(stop.seq))
-    # B8: `occupied` may already be false on the last leg; only the return point itself counts.
-    at_return = _near(curr, prev.return_point, rules.return_radius_m)
-    if index >= last and not curr.occupied and curr.wait_remaining_time <= 0 and at_return:
+    # B8: `occupied` may already be false on the last leg; only the last destination counts.
+    at_end = _near(curr, mission.end_point, rules.return_radius_m)
+    if index >= last and not curr.occupied and curr.wait_remaining_time <= 0 and at_end:
         out.facts.append(Finished())
 
 
@@ -377,13 +380,24 @@ def _battery(
         out.battery_low_reported = True
 
 
-def _runs(curr: RobotStatus, mission: MissionView) -> bool:
+def _runs(curr: RobotStatus, mission: MissionView, rules: Rules) -> bool:
     """The robot shows our route. Before we have seen it running, a finished or aborted route
-    with the same names may still be the previous mission: then it must also look busy."""
+    with the same names may still be the previous mission: then it must also look busy.
+
+    Exception: a parking mission (to the charger) can be over between two polls. Its route
+    shown finished, not aborted, with the robot at its end is taken as ours: at worst a
+    previous identical trip makes us mark a trip done where the robot already is. Never for
+    deliveries: a previous delivery on the same route also ends at the depot."""
     names = tuple(d.name for d in curr.current_mission_destinations)
     if names != mission.destinations:
         return False
-    return mission.state is MissionState.IN_PROGRESS or curr.mission_in_progress
+    if mission.state is MissionState.IN_PROGRESS or curr.mission_in_progress:
+        return True
+    return (
+        mission.type is MissionType.parking
+        and not curr.last_mission_aborted
+        and _near(curr, mission.end_point, rules.return_radius_m)
+    )
 
 
 def _stop(mission: MissionView, seq: int) -> StopView | None:

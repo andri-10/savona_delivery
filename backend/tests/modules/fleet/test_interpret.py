@@ -113,6 +113,7 @@ def mission(
         stops=stops,
         claimed_at=ago(claimed_s_ago),
         stop_requested=stop_requested,
+        end_point=POINTS[route[-1]],
     )
 
 
@@ -420,6 +421,27 @@ def test_a_parking_mission_to_the_charger_is_going_to_charge() -> None:
     m = mission(MissionState.DISPATCHED, route=("CHARGER_1",), mission_type=MissionType.parking)
     curr = status(("CHARGER_1",), last_mission_type="parking")
     assert run(robot(), curr, m) == (RobotState.GOING_TO_CHARGE, [Confirmed()])
+
+
+def test_a_parking_mission_finishes_at_the_charger_not_at_the_depot() -> None:
+    m = mission(route=("CHARGER_1",), mission_type=MissionType.parking)
+    docked = status(("CHARGER_1",), occupied=False, x=-2.5, y=1.2, last_mission_type="parking")
+    prev = robot(state=RobotState.GOING_TO_CHARGE, battery_pct=40, return_point=POINTS["DEPOT"])
+    state, facts = run(prev, replace_battery(docked, 41.0), m)
+    assert facts == [Finished()]
+    assert state is RobotState.CHARGING
+
+
+def test_a_parking_trip_over_between_two_polls_is_finished_not_aborted() -> None:
+    m = mission(MissionState.DISPATCHED, route=("CHARGER_1",), mission_type=MissionType.parking)
+    docked = status(("CHARGER_1",), occupied=False, x=-2.5, y=1.2, last_mission_type="parking")
+    assert run(robot(), docked, m)[1] == [Confirmed(), Finished()]
+    aborted = status(("CHARGER_1",), occupied=False, last_mission_aborted=True, x=-2.5, y=1.2)
+    assert Finished() not in run(robot(), aborted, m)[1]
+
+
+def replace_battery(curr: RobotStatus, pct: float) -> RobotStatus:
+    return curr.model_copy(update={"battery_percentage": pct})
 
 
 def test_a_mission_we_did_not_send_keeps_the_robot_busy() -> None:

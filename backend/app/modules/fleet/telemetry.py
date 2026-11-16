@@ -239,6 +239,7 @@ class Telemetry:
         self, session: AsyncSession, mission: Mission, stops: list[MissionStop]
     ) -> MissionView:
         names = await repo.destinations_by_id(session, [s.destination_id for s in stops])
+        end = names.get(stops[-1].destination_id) if stops else None
         return MissionView(
             id=mission.id,
             type=mission.type,
@@ -255,6 +256,7 @@ class Telemetry:
             ),
             claimed_at=mission.dispatch_claimed_at,
             stop_requested=mission.stop_requested_at is not None,
+            end_point=(end.x, end.y) if end else None,
         )
 
     # ---------- applying ----------
@@ -289,7 +291,7 @@ class Telemetry:
                 case ChargingDone(battery_pct=pct):
                     outbox.add(session, ChargingCompleted(robot_id=robot.id, battery_pct=pct))
                 case BackAtDepot():
-                    recent = await repo.aborted_parcel_ids(
+                    recent = await repo.parcels_last_aborted_on(
                         session, robot.id, at - timedelta(days=HELD_PARCELS_DAYS)
                     )
                     held = await parcels_service.failed_among(session, recent)

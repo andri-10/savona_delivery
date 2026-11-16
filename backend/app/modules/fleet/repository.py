@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageParams
@@ -159,18 +160,29 @@ async def planned_older_than(session: AsyncSession, age: timedelta) -> list[uuid
     return list(rows)
 
 
-async def aborted_parcel_ids(
+async def parcels_last_aborted_on(
     session: AsyncSession, robot_id: uuid.UUID, since: datetime
 ) -> list[uuid.UUID]:
-    """Parcels of this robot's missions aborted since `since`."""
-    rows = await session.scalars(
-        select(MissionStopParcel.parcel_id)
+    """Parcels whose most recent mission is an aborted mission of this robot (since `since`).
+    A parcel later put on another robot's mission is that robot's business."""
+    latest = (
+        select(
+            MissionStopParcel.parcel_id,
+            Mission.robot_id,
+            Mission.state,
+            Mission.finished_at,
+        )
         .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
         .join(Mission, Mission.id == MissionStop.mission_id)
-        .where(
-            Mission.robot_id == robot_id,
-            Mission.state == "ABORTED",
-            Mission.finished_at >= since,
+        .order_by(MissionStopParcel.parcel_id, Mission.created_at.desc(), Mission.id.desc())
+        .ext(distinct_on(MissionStopParcel.parcel_id))
+        .subquery()
+    )
+    rows = await session.scalars(
+        select(latest.c.parcel_id).where(
+            latest.c.robot_id == robot_id,
+            latest.c.state == "ABORTED",
+            latest.c.finished_at >= since,
         )
     )
     return list(rows)
