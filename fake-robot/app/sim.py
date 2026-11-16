@@ -58,6 +58,8 @@ class FakeRobot:
     forced_occupied: bool = False
     stop_log: list[StopLog] = field(default_factory=list)
     missions_received: int = 0
+    auto_tap_probability: float = 0.0  # from settings; /debug/auto_tap changes it
+    time_scale: float = 1.0  # background clock; 0 = frozen (tests then use /debug/step)
     _mission_type: MissionType | None = None
     _tap_requested: bool = False
     _auto_tap_at: float | None = None  # wait_remaining value at which the "customer" taps
@@ -80,6 +82,7 @@ class FakeRobot:
         self.access_code, self._mission_type = None, None
         self._tap_requested, self._auto_tap_at = False, None
         self.stop_log, self.missions_received = [], 0
+        self.auto_tap_probability, self.time_scale = s.auto_tap_probability, s.time_scale
         self._rng = random.Random(s.seed)  # noqa: S311  # simulation, not security
         self._charge_if_docked()
 
@@ -236,7 +239,7 @@ class FakeRobot:
         roll = self._rng.random()
         self._auto_tap_at = (
             self._rng.uniform(0.0, self.settings.wait_timeout_s)
-            if roll < self.settings.auto_tap_probability
+            if roll < self.auto_tap_probability
             else None
         )
 

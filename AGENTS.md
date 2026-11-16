@@ -34,6 +34,7 @@ docker-compose.yml
 | Seed demo data | `cd backend && uv run python -m app.seed` (idempotent: robot destinations + buildings from `app/seed_data/campus_map.json`; demo users/robots come with fleet/planning) |
 | Backend tests | `cd backend && uv run pytest -q` (uses the `<db>_test` database, created automatically) |
 | Fake-robot tests | `cd fake-robot && uv run pytest -q` |
+| Scenarios on the docker fake robots | `cd backend && FAKE_ROBOT_URLS=http://localhost:18081,http://localhost:18083 uv run pytest -q tests/scenarios tests/adapters` (fake robots must be up; never a real robot) |
 | Lint/format | `cd backend && uv run ruff check --fix . && uv run ruff format .` |
 | Types | `cd backend && uv run mypy app` |
 | Frontend dev | `cd frontend && pnpm dev` (http://localhost:5173, proxies `/api` → :8000) |
