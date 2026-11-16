@@ -1,0 +1,40 @@
+# Demo fleet: 2 x TR3 + 1 x TR4 as in the paper's case study (blocker B9: the real number and
+# TR3 variant are still to be confirmed). Every address points at a docker fake robot.
+#
+# `python -m app.seed` creates the robots below that do not exist yet (matched by name) and
+# never overwrites a robot an admin edited. ROBOTS_CONFIG selects the file; without one this
+# example is used.
+#
+# Real robots (only when a human asks for it): copy this file to config/robots.yaml (git-ignored)
+# and fill in addresses and namespaces (B7). Cloud tokens go in .env as TACTILE_TOKEN_<NAME>.
+robots:
+  - name: tr3-1
+    model: TR3
+    namespace: tr3_1                # TODO(B7): from the robot screen (admin → info)
+    base_url: http://fake-robot-1:18080
+    open_shelves: 3                 # TODO(B4/B9): 3 (standard TR3) or 2 (large TR3)
+    locked_compartments: 0
+    max_speed_mps: 1.2
+    battery_capacity_wh: 576        # 24 V x 24 Ah (manual)
+    return_destination: DEPOT
+    charging_destination: CHARGER_1
+  - name: tr3-2
+    model: TR3
+    namespace: tr3_2
+    base_url: http://fake-robot-2:18080
+    open_shelves: 3
+    locked_compartments: 0
+    max_speed_mps: 1.2
+    battery_capacity_wh: 576
+    return_destination: DEPOT
+    charging_destination: CHARGER_2
+  - name: tr4-1
+    model: TR4
+    namespace: tr4_1
+    base_url: http://fake-robot-3:18080
+    open_shelves: 1                 # TODO(B4): used only with TR4_OPEN_SHELF_ENABLED
+    locked_compartments: 1
+    max_speed_mps: 1.2
+    battery_capacity_wh: 576
+    return_destination: DEPOT
+    charging_destination: CHARGER_3

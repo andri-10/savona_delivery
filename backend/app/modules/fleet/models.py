@@ -1,10 +1,35 @@
+import uuid
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import String
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    Identity,
+    Index,
+    String,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, TimestampMixin, UUIDPrimaryKeyMixin, str_enum
-from app.modules.fleet.schemas import DestinationKind
+from app.modules.fleet.schemas import (
+    AbortReason,
+    DestinationKind,
+    MissionState,
+    MissionType,
+    RobotModel,
+    RobotState,
+    Shelf,
+    StopOutcome,
+)
+
+# A robot runs at most one mission at a time: the dispatch claim relies on this index, so two
+# dispatchers (or a redelivered event) can never both send a mission to one robot.
+ACTIVE_MISSION_STATES = ("DISPATCHING", "DISPATCHED", "IN_PROGRESS")
 
 
 class RobotDestination(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -20,3 +45,121 @@ class RobotDestination(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     kind: Mapped[DestinationKind] = mapped_column(str_enum(DestinationKind, "destination_kind"))
     synced_at: Mapped[datetime | None]
     stale: Mapped[bool] = mapped_column(default=False)
+
+
+class Robot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One Tactile robot. `base_url` (B7) is admin-only: never logged or returned by the API.
+    Cloud tokens stay in the environment (`TACTILE_TOKEN_<NAME>`)."""
+
+    __tablename__ = "robots"
+    __table_args__ = (
+        CheckConstraint("open_shelves >= 0 AND locked_compartments >= 0", name="capacity"),
+    )
+
+    name: Mapped[str] = mapped_column(String(50), unique=True)
+    model: Mapped[RobotModel] = mapped_column(str_enum(RobotModel, "robot_model", 5))
+    namespace: Mapped[str | None] = mapped_column(String(50))
+    base_url: Mapped[str | None] = mapped_column(String(200))
+    open_shelves: Mapped[int]
+    locked_compartments: Mapped[int]
+    max_speed_mps: Mapped[float]
+    battery_capacity_wh: Mapped[float]
+    return_destination_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("robot_destinations.id", ondelete="SET NULL")
+    )
+    charging_destination_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("robot_destinations.id", ondelete="SET NULL")
+    )
+    # Last known telemetry (updated by the telemetry worker).
+    state: Mapped[RobotState] = mapped_column(
+        str_enum(RobotState, "robot_state"), default=RobotState.OFFLINE
+    )
+    battery_pct: Mapped[float | None]
+    x: Mapped[float | None]
+    y: Mapped[float | None]
+    yaw: Mapped[float | None]
+    speed_mps: Mapped[float | None]
+    wait_remaining_s: Mapped[float | None]
+    charging: Mapped[bool] = mapped_column(default=False)
+    health: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    last_seen_at: Mapped[datetime | None]
+
+
+class RobotSample(Base):
+    """Downsampled telemetry history (about one row per 10 s per robot)."""
+
+    __tablename__ = "robot_samples"
+    __table_args__ = (Index("ix_robot_samples_robot_ts", "robot_id", "ts"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    robot_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("robots.id", ondelete="CASCADE"))
+    ts: Mapped[datetime]
+    x: Mapped[float | None]
+    y: Mapped[float | None]
+    yaw: Mapped[float | None]
+    battery_pct: Mapped[float | None]
+    speed_mps: Mapped[float | None]
+    state: Mapped[RobotState] = mapped_column(str_enum(RobotState, "robot_state"))
+    destination_index: Mapped[int | None]
+
+
+class Mission(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "missions"
+    __table_args__ = (
+        Index(
+            "uq_missions_one_active_per_robot",
+            "robot_id",
+            unique=True,
+            postgresql_where=text(
+                "state IN (" + ", ".join(f"'{s}'" for s in ACTIVE_MISSION_STATES) + ")"
+            ),
+        ),
+        Index("ix_missions_state", "state"),
+    )
+
+    robot_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("robots.id", ondelete="RESTRICT"), index=True
+    )
+    planning_run_id: Mapped[uuid.UUID | None]  # FK once planning runs exist (P4)
+    type: Mapped[MissionType] = mapped_column(str_enum(MissionType, "mission_type"))
+    state: Mapped[MissionState] = mapped_column(
+        str_enum(MissionState, "mission_state"), default=MissionState.PLANNED
+    )
+    aborted_reason: Mapped[AbortReason | None] = mapped_column(
+        str_enum(AbortReason, "abort_reason", 30)
+    )
+    validation_errors: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    dispatch_claimed_at: Mapped[datetime | None]
+    # No answer from the robot to execute_mission: it may be driving. Never resent.
+    dispatch_uncertain: Mapped[bool] = mapped_column(default=False)
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
+
+
+class MissionStop(UUIDPrimaryKeyMixin, Base):
+    """Ordered destinations of a mission (1-based `seq`); the return point is the last stop."""
+
+    __tablename__ = "mission_stops"
+    __table_args__ = (UniqueConstraint("mission_id", "seq"),)
+
+    mission_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("missions.id", ondelete="CASCADE"))
+    seq: Mapped[int]
+    destination_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("robot_destinations.id", ondelete="RESTRICT")
+    )
+    is_return: Mapped[bool] = mapped_column(default=False)
+    shelf: Mapped[Shelf | None] = mapped_column(str_enum(Shelf, "shelf", 10))
+    arrived_at: Mapped[datetime | None]
+    left_at: Mapped[datetime | None]
+    outcome: Mapped[StopOutcome | None] = mapped_column(str_enum(StopOutcome, "stop_outcome"))
+
+
+class MissionStopParcel(Base):
+    __tablename__ = "mission_stop_parcels"
+
+    stop_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("mission_stops.id", ondelete="CASCADE"), primary_key=True
+    )
+    parcel_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("parcels.id", ondelete="RESTRICT"), primary_key=True, index=True
+    )

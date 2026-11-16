@@ -23,6 +23,10 @@ class RobotState(StrEnum):
 
 class MissionState(StrEnum):
     PLANNED = "PLANNED"
+    # Claimed for dispatch in its own committed step before `execute_mission` is called. A
+    # mission left here (crash, or no answer from the robot) is never sent again
+    # automatically: telemetry or an admin resolves it.
+    DISPATCHING = "DISPATCHING"
     DISPATCHED = "DISPATCHED"
     IN_PROGRESS = "IN_PROGRESS"
     COMPLETED = "COMPLETED"
@@ -55,6 +59,7 @@ class AbortReason(StrEnum):
     stopped_by_admin = "stopped_by_admin"
     stopped_on_robot = "stopped_on_robot"
     dispatch_failed = "dispatch_failed"
+    validation_failed = "validation_failed"  # refused by validate_mission(); never sent
     robot_error = "robot_error"
     robot_offline = "robot_offline"
     unknown = "unknown"

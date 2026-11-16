@@ -5,7 +5,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageParams
-from app.modules.fleet.models import RobotDestination
+from app.modules.fleet.models import (
+    Mission,
+    MissionStop,
+    MissionStopParcel,
+    Robot,
+    RobotDestination,
+)
 from app.modules.fleet.schemas import DestinationKind
 
 
@@ -39,3 +45,69 @@ async def page_destinations(
         query.order_by(RobotDestination.name).offset(params.offset).limit(params.size)
     )
     return list(rows), int(total or 0)
+
+
+# ---------- robots ----------
+
+
+async def get_robot(session: AsyncSession, robot_id: uuid.UUID) -> Robot | None:
+    return await session.get(Robot, robot_id)
+
+
+async def get_robot_by_name(session: AsyncSession, name: str) -> Robot | None:
+    return await session.scalar(select(Robot).where(Robot.name == name))
+
+
+async def lock_robot(session: AsyncSession, robot_id: uuid.UUID) -> Robot | None:
+    return await session.scalar(
+        select(Robot)
+        .where(Robot.id == robot_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def list_robots(session: AsyncSession) -> list[Robot]:
+    return list(await session.scalars(select(Robot).order_by(Robot.name)))
+
+
+# ---------- missions ----------
+
+
+async def lock_mission(session: AsyncSession, mission_id: uuid.UUID) -> Mission | None:
+    return await session.scalar(
+        select(Mission)
+        .where(Mission.id == mission_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def get_mission(session: AsyncSession, mission_id: uuid.UUID) -> Mission | None:
+    return await session.get(Mission, mission_id, populate_existing=True)
+
+
+async def stops_of(session: AsyncSession, mission_id: uuid.UUID) -> list[MissionStop]:
+    return list(
+        await session.scalars(
+            select(MissionStop)
+            .where(MissionStop.mission_id == mission_id)
+            .order_by(MissionStop.seq)
+        )
+    )
+
+
+async def parcels_by_stop(
+    session: AsyncSession, stop_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[uuid.UUID]]:
+    if not stop_ids:
+        return {}
+    rows = await session.execute(
+        select(MissionStopParcel.stop_id, MissionStopParcel.parcel_id).where(
+            MissionStopParcel.stop_id.in_(stop_ids)
+        )
+    )
+    result: dict[uuid.UUID, list[uuid.UUID]] = {sid: [] for sid in stop_ids}
+    for stop_id, parcel_id in rows:
+        result[stop_id].append(parcel_id)
+    return result
