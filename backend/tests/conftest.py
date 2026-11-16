@@ -34,6 +34,7 @@ os.environ.update(
     APP_ENV="test",
     DATABASE_URL=TEST_DATABASE_URL,
     ROBOT_MODE="fake",
+    FAKE_ROBOT_HOSTS="fake-robot-1,fake-robot-2,fake-robot-3",
     ROSBRIDGE_ENABLED="false",
     TACTILE_CLOUD_URL="http://tactile-cloud.invalid",
     TACTILE_TOKEN_TR3_1="",

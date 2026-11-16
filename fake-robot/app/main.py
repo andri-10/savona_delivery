@@ -28,7 +28,7 @@ logger = logging.getLogger("fake_robot")
 
 
 class MissionDestination(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     x: float
     y: float
@@ -37,7 +37,7 @@ class MissionDestination(BaseModel):
 
 
 class ExecuteMissionIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     destinations: list[MissionDestination]
     mission_type: Literal["delivery", "clear", "parking"]
@@ -47,7 +47,7 @@ class ExecuteMissionIn(BaseModel):
 
 
 class SayIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     message: str = Field(min_length=1, max_length=500)
 

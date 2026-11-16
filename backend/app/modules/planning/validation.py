@@ -4,13 +4,14 @@ It runs right before every `execute_mission`, even when the planner already chec
 the robot's *live* status. It never fixes a plan: it returns every problem it finds, and the
 caller refuses the whole mission. Rules (robot-integration/reference/missions.md):
 
-1. robot idle, online (fresh status), not busy, healthy
+1. robot idle, online (a complete fresh status), not busy by any signal, healthy
 2. 1..min(3, open shelves) delivery stops on a TR3; a TR4 locked mission has exactly one stop;
    a TR4 open-shelf stop only when enabled (B4)
 3. parcels per shelf and weight per shelf within limits; shelves in manual order
 4. locked parcels only in a TR4's locked compartment
 5. a locked stop serves one customer and carries an access code
-6. the last destination is the robot's return point (parking: its charging destination)
+6. the last destination is the robot's return point (parking: its charging destination, and on
+   real robots only once B3 is confirmed); no destination that vanished from the cloud map
 7. every delivery destination is allowed for the robot model (B5)
 8. enough battery for the route plus a reserve (paper's linear model)
 9. `loop_mission` is false
@@ -57,6 +58,7 @@ class StopFacts:
     # Models allowed at this destination's building (B5); None: not a building destination.
     allowed_models: frozenset[str] | None = None
     parcels: Sequence[ParcelFacts] = ()
+    stale: bool = False  # vanished from the Tactile cloud map
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,8 @@ class Limits:
     stop_wait_s: float = 120
     route_factor: float = 1.3
     battery_reserve_pct: float = 20
+    # B3: a parking mission to the charger is only known to work on the fake robots.
+    charge_via_parking: bool = False
     max_shelf_kg: dict[str, float] = field(default_factory=lambda: dict(MAX_SHELF_KG))
 
     @classmethod
@@ -90,6 +94,7 @@ class Limits:
             stop_wait_s=s.validation_stop_wait_s,
             route_factor=s.validation_route_factor,
             battery_reserve_pct=s.validation_battery_reserve_pct,
+            charge_via_parking=s.robot_mode == "fake" or s.tactile_charge_via_parking,
         )
 
 
@@ -113,7 +118,13 @@ def validate_mission(
     if not plan.stops:
         problems.append(Problem("no_stops", "The mission has no destinations"))
         return problems
+    for seq, stop in enumerate(plan.stops, start=1):
+        if stop.stale:
+            problems.append(Problem("destination_stale", "No longer on the robot's map", seq))
     if plan.mission_type == "parking":
+        if not limits.charge_via_parking:
+            # TODO(B3): unknown whether a parking mission to the charger docks a real robot.
+            problems.append(Problem("charge_not_confirmed", "Charging real robots needs B3"))
         _check_parking(robot, plan, problems)
     else:
         _check_delivery(robot, plan, limits, problems)
@@ -136,7 +147,10 @@ def _check_robot(robot: RobotFacts, status: RobotStatus | None, out: list[Proble
     if status is None:
         out.append(Problem("robot_offline", "No fresh status from the robot"))
         return
-    if status.occupied or status.paused:
+    missing = status.missing_safety_fields
+    if missing:
+        out.append(Problem("robot_status_incomplete", f"Status lacks {', '.join(missing[:5])}"))
+    if status.mission_in_progress:
         out.append(Problem("robot_busy", "The robot reports a running or paused mission"))
     if not status.healthy:
         out.append(Problem("robot_unhealthy", "The robot reports a health problem"))

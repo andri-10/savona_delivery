@@ -38,7 +38,34 @@ from app.workers.dispatcher import Dispatcher, SessionFactory
 from tests.factories import make_building, make_destination, make_robot, make_user
 from tests.modules.notifications.helpers import drain, outbox_rows, parcel_at_depot
 
-LIMITS = Limits()
+LIMITS = Limits(charge_via_parking=True)
+IDLE = {
+    "current_mission_destinations": [],
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "battery_percentage": 90.0,
+    "current_destination_index": 0,
+    "wait_remaining_time": 0,
+    "loop_mission": False,
+    "last_mission_type": "",
+    "last_mission_aborted": False,
+    "occupied": False,
+    "paused": False,
+    "localization_received": True,
+    "odom_received": True,
+    "localization_is_fine": True,
+    "navigation_is_fine": True,
+    "configuration_is_fine": True,
+    "network_is_fine": True,
+    "cameras_are_fine": True,
+    "cloud_is_fine": True,
+    "error_message": "",
+}
+
+
+def idle_status(**changes: Any) -> RobotStatus:
+    return RobotStatus.model_validate(IDLE | changes)
 
 
 class FakeGateway:
@@ -56,7 +83,7 @@ class FakeGateway:
         self.status_reads += 1
         if isinstance(self.status, Exception):
             raise self.status
-        return self.status or RobotStatus(x=0, y=0, yaw=0, battery_percentage=90)
+        return self.status or idle_status()
 
     async def execute_mission(
         self,
@@ -74,9 +101,6 @@ class FakeGateway:
 
     async def say(self, robot: RobotRef, message: str) -> None:
         raise AssertionError("dispatch never speaks")
-
-    async def go_charge(self, robot: RobotRef) -> None:
-        raise AssertionError("not used")
 
     async def list_destinations(self, robot: RobotRef) -> list[Destination]:
         raise AssertionError("not used")
@@ -157,7 +181,7 @@ async def test_a_mission_that_fails_validation_is_never_sent(
 ) -> None:
     mission_id, robot, _ = await delivery_mission(client, db_session)
     robot_id = robot.id
-    gw = FakeGateway(RobotStatus(x=0, y=0, yaw=0, battery_percentage=90, occupied=True))
+    gw = FakeGateway(idle_status(occupied=True))
 
     result = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
 
@@ -313,7 +337,14 @@ async def test_a_crash_while_sending_never_leads_to_a_second_send(
 
     assert result.outcome == "skipped"
     assert len(crashing.sent) == 1 and again.sent == []
-    assert (await reload(db_session, mission_id)).state is MissionState.DISPATCHING
+    mission = await reload(db_session, mission_id)
+    assert mission.state is MissionState.DISPATCHING
+    # The second attempt found the interrupted claim: flagged and reported once.
+    assert mission.dispatch_uncertain is True
+    (event,) = await outbox_rows(db_session, "MissionDispatchFailed")
+    assert event.payload["uncertain"] is True
+    await dispatch_mission(worker_sessions, again, mission_id, LIMITS)
+    assert len(await outbox_rows(db_session, "MissionDispatchFailed")) == 1
 
 
 async def test_an_already_dispatched_mission_is_skipped_without_robot_calls(
@@ -422,9 +453,7 @@ async def test_dispatch_against_the_fake_robot_app(
 
     def robot_api(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/status":
-            return httpx.Response(
-                200, json={"x": 0, "y": 0, "yaw": 0, "battery_percentage": 90, "occupied": False}
-            )
+            return httpx.Response(200, json=IDLE)
         import json
 
         bodies.append(json.loads(request.content))
@@ -439,3 +468,56 @@ async def test_dispatch_against_the_fake_robot_app(
     assert body["mission_type"] == "delivery"
     assert body["destinations"][0]["name"] == stop_name
     assert "access_code" not in body
+
+
+async def test_an_incomplete_status_from_the_robot_blocks_dispatch(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    mission_id, _, _ = await delivery_mission(client, db_session)
+    partial = RobotStatus.model_validate({"x": 0, "y": 0, "yaw": 0, "battery_percentage": 90})
+    gw = FakeGateway(partial)
+
+    result = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
+
+    assert "robot_status_incomplete" in {p.code for p in result.problems}
+    assert gw.sent == []
+
+
+async def test_a_mission_to_a_stale_destination_is_never_sent(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    from app.modules.fleet.models import RobotDestination
+
+    mission_id, _, stop_name = await delivery_mission(client, db_session)
+    await db_session.execute(
+        update(RobotDestination).where(RobotDestination.name == stop_name).values(stale=True)
+    )
+    await db_session.commit()
+    gw = FakeGateway()
+
+    result = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
+
+    assert "destination_stale" in {p.code for p in result.problems}
+    assert gw.sent == []
+
+
+async def test_parking_missions_to_real_robots_wait_for_b3(
+    db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    robot = await make_robot(db_session)
+    assert robot.charging_destination_id is not None
+    mission = await fleet_service.plan_mission(
+        db_session,
+        robot,
+        MissionType.parking,
+        [PlannedStop(robot.charging_destination_id, None, [])],
+    )
+    await db_session.commit()
+    gw = FakeGateway()
+
+    result = await dispatch_mission(
+        worker_sessions, gw, mission.id, Limits(charge_via_parking=False)
+    )
+
+    assert {p.code for p in result.problems} == {"charge_not_confirmed"}
+    assert gw.sent == []

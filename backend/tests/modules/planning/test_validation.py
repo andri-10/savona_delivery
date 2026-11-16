@@ -24,16 +24,39 @@ B2 = Destination(x=70.5, y=28.9, yaw=0.7, name="B2_ENTRANCE")
 B3 = Destination(x=93.1, y=16.0, yaw=0.0, name="B3_ENTRANCE")
 B4 = Destination(x=58.7, y=61.3, yaw=-1.57, name="B4_ENTRANCE")
 BOTH = frozenset({"TR3", "TR4"})
-LIMITS = Limits()
+LIMITS = Limits(charge_via_parking=True)  # as on the fake robots
+
+# The manual's full idle status (docs/context/03-robots.md §4).
+MANUAL_STATUS: dict[str, Any] = {
+    "current_mission_destinations": [],
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "battery_percentage": 95.0,
+    "current_destination_index": 0,
+    "wait_remaining_time": 0,
+    "loop_mission": False,
+    "last_mission_type": "",
+    "last_mission_aborted": False,
+    "occupied": False,
+    "paused": False,
+    "localization_received": True,
+    "odom_received": True,
+    "localization_is_fine": True,
+    "navigation_is_fine": True,
+    "configuration_is_fine": True,
+    "network_is_fine": True,
+    "cameras_are_fine": True,
+    "cloud_is_fine": True,
+    "error_message": "",
+}
 
 TR3 = RobotFacts("tr3-1", "TR3", RobotState.IDLE, 3, 0, 576, "DEPOT", "CHARGER_1")
 TR4 = RobotFacts("tr4-1", "TR4", RobotState.IDLE, 1, 1, 576, "DEPOT", "CHARGER_3")
 
 
 def status(**changes: Any) -> RobotStatus:
-    return RobotStatus.model_validate(
-        {"x": 0, "y": 0, "yaw": 0, "battery_percentage": 95, "occupied": False} | changes
-    )
+    return RobotStatus.model_validate(MANUAL_STATUS | changes)
 
 
 def parcel(n: int, *, customer: str = "c1", locked: bool = False, kg: float = 2) -> ParcelFacts:
@@ -99,9 +122,42 @@ def test_rule1_robot_must_be_online() -> None:
     assert "robot_offline" in {p.code for p in problems}
 
 
-@pytest.mark.parametrize("flag", [{"occupied": True}, {"paused": True}])
-def test_rule1_robot_must_not_be_busy(flag: dict[str, bool]) -> None:
+@pytest.mark.parametrize(
+    "flag",
+    [
+        {"occupied": True},
+        {"paused": True},
+        {"loop_mission": True},
+        {"wait_remaining_time": 12.5},  # waiting at a stop, whatever `occupied` says (B8)
+        {  # a mission that is not at its last destination and was not aborted
+            "current_mission_destinations": [B1.model_dump(), DEPOT.model_dump()],
+            "current_destination_index": 0,
+        },
+    ],
+)
+def test_rule1_robot_must_not_be_busy_by_any_signal(flag: dict[str, Any]) -> None:
     assert "robot_busy" in codes(TR3, GOOD_TR3, status(**flag))
+
+
+def test_rule1_a_finished_or_aborted_mission_is_not_busy() -> None:
+    route = [B1.model_dump(), DEPOT.model_dump()]
+    finished = status(current_mission_destinations=route, current_destination_index=1)
+    aborted = status(
+        current_mission_destinations=route, current_destination_index=0, last_mission_aborted=True
+    )
+    assert codes(TR3, GOOD_TR3, finished) == set()
+    assert codes(TR3, GOOD_TR3, aborted) == set()
+
+
+@pytest.mark.parametrize("missing", ["occupied", "navigation_is_fine", "paused", "error_message"])
+def test_rule1_an_incomplete_status_is_never_trusted(missing: str) -> None:
+    partial = RobotStatus.model_validate({k: v for k, v in MANUAL_STATUS.items() if k != missing})
+    assert "robot_status_incomplete" in codes(TR3, GOOD_TR3, partial)
+
+
+def test_rule1_nan_values_are_refused_when_reading_the_status() -> None:
+    with pytest.raises(ValueError):
+        RobotStatus.model_validate(MANUAL_STATUS | {"battery_percentage": float("nan")})
 
 
 @pytest.mark.parametrize(
@@ -245,6 +301,17 @@ def test_rule6_the_last_destination_is_the_return_point() -> None:
         "delivery", [stop(B1, Shelf.top, parcel(1)), StopFacts(B4, None, is_return=True)]
     )
     assert "wrong_return_point" in codes(TR3, elsewhere)
+
+
+def test_rule6_charging_real_robots_waits_for_b3() -> None:
+    blocked = replace(LIMITS, charge_via_parking=False)
+    problems = validate_mission(TR3, status(), GOOD_PARKING, blocked)
+    assert [p.code for p in problems] == ["charge_not_confirmed"]
+
+
+def test_rule6_destinations_gone_from_the_map_are_refused() -> None:
+    stale = tr3_plan(stop(B1, Shelf.top, parcel(1), stale=True))
+    assert [p.code for p in validate_mission(TR3, status(), stale, LIMITS)] == ["destination_stale"]
 
 
 def test_rule6_parking_goes_to_the_robots_own_charger() -> None:

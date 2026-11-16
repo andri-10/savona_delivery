@@ -14,6 +14,7 @@ from pydantic import SecretStr
 from app.adapters.robots import tactile_rest
 from app.adapters.robots.base import (
     Destination,
+    MissionInvalid,
     NotSupported,
     RobotRef,
     RobotRejected,
@@ -229,19 +230,25 @@ async def test_stop_and_say_are_never_retried() -> None:
     assert json.loads(rec.requests[1].content) == {"message": "ciao"}
 
 
-async def test_go_charge_is_a_parking_mission_to_the_charger_on_fake_robots_only() -> None:
-    rec = Recorder()
-    await gateway("fake", rec).go_charge(robot())
+@pytest.mark.parametrize("code", [408, 429, 499])
+async def test_ambiguous_4xx_answers_count_as_maybe_sent(code: int) -> None:
+    """A proxy may answer these after forwarding the command (cloud mode)."""
+    rec = Recorder(lambda r: httpx.Response(code))
+    with pytest.raises(RobotUnavailable) as err:
+        await gateway("cloud", rec).execute_mission(robot(token=TOKEN), [STOP_A, DEPOT], "delivery")
+    assert err.value.maybe_sent is True
 
-    assert rec.body() == {
-        "destinations": [{"x": -2.5, "y": 1.2, "yaw": 3.14, "name": "CHARGER_1"}],
-        "mission_type": "parking",
-        "loop_mission": False,
-    }
-    with pytest.raises(NotSupported) as err:
-        await gateway("lan", rec).go_charge(robot(base_url="http://robot-lan.test:18080"))
-    assert err.value.blocker == "B3"
-    assert len(rec.requests) == 1
+
+async def test_an_empty_mission_is_refused_before_sending() -> None:
+    rec = Recorder()
+    with pytest.raises(MissionInvalid):
+        await gateway("fake", rec).execute_mission(robot(), [], "delivery")
+    assert rec.requests == []
+
+
+def test_the_gateway_cannot_send_a_robot_to_charge_by_itself() -> None:
+    """Charging is a parking mission through fleet/dispatch.py (validated, B3-gated)."""
+    assert not hasattr(TactileRestGateway, "go_charge")
 
 
 # ---------- status (read-only, retried) ----------

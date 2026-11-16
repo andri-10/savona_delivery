@@ -5,6 +5,7 @@ robot: fake mode refuses hosts outside FAKE_ROBOT_HOSTS."""
 import os
 import uuid
 from collections.abc import AsyncIterator
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -15,6 +16,19 @@ from app.core.config import Settings
 
 URLS = [u for u in os.environ.get("FAKE_ROBOT_URLS", "").split(",") if u]
 pytestmark = pytest.mark.skipif(len(URLS) < 2, reason="FAKE_ROBOT_URLS not set (docker test)")
+# The docker fake robots as published on this machine; nothing else is ever contacted.
+LOCAL_FAKE_HOSTS = "fake-robot-1,fake-robot-2,fake-robot-3,localhost,127.0.0.1"
+
+
+def _settings() -> Settings:
+    return Settings(_env_file=None, fake_robot_hosts=LOCAL_FAKE_HOSTS)  # type: ignore[call-arg]
+
+
+def _checked(url: str) -> str:
+    host = urlsplit(url).hostname or ""
+    assert host in _settings().fake_robot_host_set, f"{host} is not a fake robot host"
+    return url
+
 
 B1 = Destination(x=38.2, y=10.4, yaw=1.57, name="B1_ENTRANCE")
 DEPOT = Destination(x=0.0, y=0.0, yaw=0.0, name="DEPOT")
@@ -37,13 +51,13 @@ def ref(url: str, model: str) -> RobotRef:
 async def gw() -> AsyncIterator[TactileRestGateway]:
     for url in URLS:
         async with httpx.AsyncClient() as c:
-            (await c.post(f"{url}/debug/reset")).raise_for_status()
-    gateway = TactileRestGateway(Settings(_env_file=None), mode="fake")  # type: ignore[call-arg]
+            (await c.post(f"{_checked(url)}/debug/reset")).raise_for_status()
+    gateway = TactileRestGateway(_settings(), mode="fake")
     yield gateway
     await gateway.aclose()
     for url in URLS:
         async with httpx.AsyncClient() as c:
-            await c.post(f"{url}/debug/reset")
+            await c.post(f"{_checked(url)}/debug/reset")
 
 
 async def test_status_mission_busy_stop_and_say_on_a_fake_tr3(gw: TactileRestGateway) -> None:
@@ -74,7 +88,7 @@ async def test_access_code_mission_on_the_fake_tr4(gw: TactileRestGateway) -> No
     await gw.execute_mission(tr4, [B1, DEPOT], "delivery", access_code="482913")
 
     async with httpx.AsyncClient() as c:
-        state = (await c.get(f"{URLS[1]}/debug/state")).json()
+        state = (await c.get(f"{_checked(URLS[1])}/debug/state")).json()
     assert state["access_code_set"] is True
 
 

@@ -388,3 +388,14 @@ async def test_say_is_accepted(robot_api: Any) -> None:
 async def test_debug_endpoints_can_be_switched_off(make_client: Any) -> None:
     client, _ = await make_client(debug_endpoints=False)
     assert (await client.post("/debug/tap")).status_code == 404
+
+
+async def test_wrong_json_types_are_refused_not_coerced(robot_api: Any) -> None:
+    client, robot = robot_api
+    as_strings = mission("B1_ENTRANCE", "DEPOT")
+    as_strings["destinations"][0]["x"] = "38.2"
+    loop_as_string = mission("B1_ENTRANCE", "DEPOT") | {"loop_mission": "false"}
+
+    for body in (as_strings, loop_as_string):
+        assert (await client.post("/execute_mission", json=body)).status_code == 400
+    assert robot.missions_received == 0

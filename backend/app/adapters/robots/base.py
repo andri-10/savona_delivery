@@ -16,16 +16,46 @@ MissionKind = Literal["delivery", "clear", "parking"]
 class Destination(BaseModel):
     """A pose in the robot's map frame, same shape as the manual and the cloud items."""
 
+    model_config = ConfigDict(allow_inf_nan=False)
+
     x: float
     y: float
     yaw: float
     name: str
 
 
-class RobotStatus(BaseModel):
-    """`GET /status` (docs/context/03-robots.md §4). Unknown extra fields are kept."""
+# Fields a dispatch decision depends on: all must be present in the robot's answer.
+SAFETY_FIELDS = (
+    "x",
+    "y",
+    "battery_percentage",
+    "current_destination_index",
+    "current_mission_destinations",
+    "wait_remaining_time",
+    "loop_mission",
+    "last_mission_aborted",
+    "occupied",
+    "paused",
+    "localization_received",
+    "odom_received",
+    "localization_is_fine",
+    "navigation_is_fine",
+    "configuration_is_fine",
+    "network_is_fine",
+    "cameras_are_fine",
+    "cloud_is_fine",
+    "error_message",
+)
 
-    model_config = ConfigDict(extra="allow")
+
+class RobotStatus(BaseModel):
+    """`GET /status` (docs/context/03-robots.md §4). Unknown extra fields are kept.
+
+    Defaults let telemetry read a partial answer, but `validate_mission()` refuses to dispatch
+    unless every field in `SAFETY_FIELDS` was actually sent. NaN/inf are refused outright (ROS
+    uses NaN for "unknown" battery)."""
+
+    model_config = ConfigDict(extra="allow", allow_inf_nan=False)
 
     x: float
     y: float
@@ -61,6 +91,25 @@ class RobotStatus(BaseModel):
     @classmethod
     def _none_is_empty(cls, value: object) -> object:
         return "" if value is None else value
+
+    @property
+    def missing_safety_fields(self) -> list[str]:
+        return [f for f in SAFETY_FIELDS if f not in self.model_fields_set]
+
+    @property
+    def mission_in_progress(self) -> bool:
+        """Any sign of a running mission, not only `occupied` (its meaning is unconfirmed, B8)."""
+        unfinished = bool(self.current_mission_destinations) and (
+            self.current_destination_index < len(self.current_mission_destinations) - 1
+            and not self.last_mission_aborted
+        )
+        return (
+            self.occupied
+            or self.paused
+            or self.loop_mission
+            or self.wait_remaining_time > 0
+            or unfinished
+        )
 
     @property
     def healthy(self) -> bool:
@@ -112,6 +161,10 @@ class RobotRejected(RobotError):
         self.status_code = status_code
 
 
+class MissionInvalid(RobotError):
+    """Refused by the adapter before anything was sent (e.g. no destinations)."""
+
+
 class NotSupported(RobotError):
     """Needs an answer to an open blocker (e.g. B1 access code field, B3 charging)."""
 
@@ -136,7 +189,5 @@ class RobotGateway(Protocol):
     async def get_status(self, robot: RobotRef) -> RobotStatus: ...
 
     async def say(self, robot: RobotRef, message: str) -> None: ...
-
-    async def go_charge(self, robot: RobotRef) -> None: ...
 
     async def list_destinations(self, robot: RobotRef) -> list[Destination]: ...

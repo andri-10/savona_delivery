@@ -8,9 +8,10 @@
 
 Safety (docs/context/03-robots.md §6, D12): only `execute_mission`, `stop_mission`, `say` have
 side effects; `loop_mission` is always false; nothing is published on rosbridge; only read-only
-calls (`status`, destination listing) are retried. In `fake` mode only hosts listed in
-`FAKE_ROBOT_HOSTS` are reachable, so a database or config left with real robot addresses after a
-field test cannot make a fake-mode stack drive a real robot.
+calls (`status`, destination listing) are retried. Missions (charging included, as `parking`)
+are sent only by `fleet/dispatch.py`, after `validate_mission()`. In `fake` mode only hosts
+listed in `FAKE_ROBOT_HOSTS` are reachable, so a database or config left with real robot
+addresses after a field test cannot make a fake-mode stack drive a real robot.
 """
 
 import logging
@@ -21,6 +22,7 @@ import httpx
 
 from app.adapters.robots.base import (
     Destination,
+    MissionInvalid,
     MissionKind,
     NotSupported,
     RobotRef,
@@ -34,6 +36,8 @@ logger = logging.getLogger("app.robots")
 
 Mode = Literal["fake", "lan", "cloud"]
 READ_RETRIES = 2  # status and destination listing only
+# Answers that mean "refused, not executed". Any other non-2xx counts as "maybe executed".
+DEFINITE_REFUSALS = frozenset({400, 401, 403, 404, 405, 409, 415, 422})
 FAKE_ACCESS_CODE_FIELD = "access_code"  # what the fake robot accepts (TODO(B1) for real ones)
 
 
@@ -70,7 +74,7 @@ class TactileRestGateway:
         access_code: str | None = None,
     ) -> None:
         if not destinations:
-            raise ValueError("a mission needs at least one destination")
+            raise MissionInvalid("a mission needs at least one destination")
         body: dict[str, Any] = {
             "destinations": [d.model_dump() for d in destinations],
             "mission_type": mission_type,
@@ -86,14 +90,6 @@ class TactileRestGateway:
 
     async def say(self, robot: RobotRef, message: str) -> None:
         await self._send(robot, "POST", "say", json={"message": message}, summary="say")
-
-    async def go_charge(self, robot: RobotRef) -> None:
-        """B3: a `parking` mission to the robot's charging destination (the robot then docks)."""
-        if self._mode != "fake" and not self._settings.tactile_charge_via_parking:
-            raise NotSupported("B3", "sending a real robot to charge is not confirmed yet")
-        if robot.charging_destination is None:
-            raise NotSupported("B3", "the robot has no charging destination")
-        await self.execute_mission(robot, [robot.charging_destination], "parking")
 
     # ---------- read-only (retried) ----------
 
@@ -163,6 +159,8 @@ class TactileRestGateway:
         url, headers = self._robot_url(robot, endpoint), self._auth(robot)
         try:
             res = await self._client.request(method, url, json=json, headers=headers)
+        except (httpx.InvalidURL, httpx.UnsupportedProtocol) as exc:
+            raise MissionInvalid("bad robot address") from exc  # nothing left
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             logger.warning("%s %s: not reachable", endpoint, robot.name)
             raise RobotUnavailable("robot not reachable", maybe_sent=False) from exc
@@ -197,6 +195,7 @@ class TactileRestGateway:
     def _check(res: httpx.Response) -> None:
         if res.is_success:
             return
-        if 400 <= res.status_code < 500:
+        if res.status_code in DEFINITE_REFUSALS:
             raise RobotRejected(res.status_code)
+        # 5xx, and 4xx like 408/429/499 from a proxy: the command may have been forwarded.
         raise RobotUnavailable(f"robot error ({res.status_code})", maybe_sent=True)

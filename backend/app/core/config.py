@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 from cryptography.fernet import Fernet
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import make_url
 
@@ -73,7 +73,8 @@ class Settings(BaseSettings):
     tactile_token_tr4_1: SecretStr = SecretStr("")
     tactile_access_code_field: str | None = None  # TODO(B1): unknown until the TR4 dev manual
     # Fake mode reaches only these hosts (fail closed if a real address is left in the DB).
-    fake_robot_hosts: str = "fake-robot-1,fake-robot-2,fake-robot-3,localhost,127.0.0.1"
+    # No localhost by default: an SSH tunnel to a real robot would look like a fake one.
+    fake_robot_hosts: str = "fake-robot-1,fake-robot-2,fake-robot-3"
     robot_http_timeout_s: float = 5
     # TODO(B3): set true once Tactile confirms that a parking mission to the charger docks.
     tactile_charge_via_parking: bool = False
@@ -82,17 +83,17 @@ class Settings(BaseSettings):
     rosbridge_enabled: bool = True
 
     # mission validation (planning/validation.py)
-    parcels_per_shelf: int = 1  # paper: one parcel per shelf
+    parcels_per_shelf: int = Field(default=1, ge=1, le=3)  # paper: one parcel per shelf
     # TODO(B4): a TR4's open shelf for one standard stop; off until the shelf mapping is known.
     tr4_open_shelf_enabled: bool = False
-    validation_speed_mps: float = 0.8  # paper's planning speed (real max 1.2 m/s)
-    validation_drain_moving_wh_per_min: float = 1.4
-    validation_drain_waiting_wh_per_min: float = 1.0
+    validation_speed_mps: float = Field(default=0.8, gt=0, le=1.2)  # paper; real max 1.2
+    validation_drain_moving_wh_per_min: float = Field(default=1.4, ge=1.0)
+    validation_drain_waiting_wh_per_min: float = Field(default=1.0, ge=0.5)
     # TODO(B8): the real wait timeout is a portal setting; assume the worst case per stop.
-    validation_stop_wait_s: float = 120
-    validation_route_factor: float = 1.3  # straight lines underestimate real paths
+    validation_stop_wait_s: float = Field(default=120, ge=30)
+    validation_route_factor: float = Field(default=1.3, ge=1.0)  # paths are longer than lines
     # Until the energy module (P5) knows the EMS level: e_min of the strictest level (Table I).
-    validation_battery_reserve_pct: float = 20
+    validation_battery_reserve_pct: float = Field(default=20, ge=10, le=50)
 
     # planner
     planner_mode: Literal["reference", "http"] = "reference"

@@ -5,16 +5,18 @@
                  (planning/validation.py) → refused: ABORTED (validation_failed), never sent;
                  accepted: PLANNED → DISPATCHING. The partial unique index "one active mission
                  per robot" makes a second claim for the robot fail even with two workers.
-    3. send      `execute_mission` exactly once, outside any database transaction
+    3. send      `execute_mission` exactly once, outside the claim/record transactions (the
+                 worker's HandlerRun transaction stays open meanwhile; it holds no row the
+                 dispatch needs)
     4. record    own committed transaction:
                  2xx                          → DISPATCHED, robot DELIVERING / GOING_TO_CHARGE
                  4xx, or not sent at all      → ABORTED (dispatch_failed)
                  no answer / 5xx / any other  → stays DISPATCHING with `dispatch_uncertain`:
                                                  the robot may be driving; never resent
 
-A crash between 2 and 4 also leaves the mission in DISPATCHING. Whatever happens, a mission that
-left PLANNED is never sent again by this code: a redelivered `MissionPlanned` finds it claimed
-and stops. Telemetry (P3B) or an admin resolves DISPATCHING missions.
+A crash between 2 and 4 also leaves the mission in DISPATCHING; the redelivered `MissionPlanned`
+then flags it uncertain and alerts. Whatever happens, a mission that left PLANNED is never sent
+again by this code. Telemetry (P3B) or an admin resolves DISPATCHING missions.
 """
 
 import logging
@@ -28,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.robots.base import (
     Destination,
+    MissionInvalid,
     RobotError,
     RobotGateway,
     RobotRejected,
@@ -72,12 +75,14 @@ async def dispatch_mission(
     # 1. live status (read-only)
     async with sessions() as session:
         mission = await repo.get_mission(session, mission_id)
-        if mission is None or mission.state is not MissionState.PLANNED:
-            return DispatchResult("skipped")
-        robot = await repo.get_robot(session, mission.robot_id)
-        if robot is None:
-            return DispatchResult("skipped")
-        ref = await service.robot_ref(session, robot)
+        state = mission.state if mission is not None else None
+        robot = await repo.get_robot(session, mission.robot_id) if mission is not None else None
+        ref = await service.robot_ref(session, robot) if robot is not None else None
+    if state is MissionState.DISPATCHING:
+        await _flag_stranded_claim(sessions, mission_id)
+        return DispatchResult("skipped")
+    if state is not MissionState.PLANNED or ref is None:
+        return DispatchResult("skipped")
     status: RobotStatus | None
     try:
         status = await gateway.get_status(ref)
@@ -93,8 +98,8 @@ async def dispatch_mission(
     try:
         await gateway.execute_mission(ref, claim.destinations, claim.mission_type)
         outcome: Outcome = "dispatched"
-    except RobotRejected:
-        outcome = "failed"
+    except (RobotRejected, MissionInvalid):
+        outcome = "failed"  # refused, or never left
     except RobotUnavailable as exc:
         outcome = "uncertain" if exc.maybe_sent else "failed"
     except RobotError:
@@ -217,6 +222,26 @@ async def _record(sessions: SessionFactory, mission_id: uuid.UUID, outcome: Outc
             # TODO(P3B): telemetry confirms (robot occupied with our destinations) or aborts.
 
 
+async def _flag_stranded_claim(sessions: SessionFactory, mission_id: uuid.UUID) -> None:
+    """`MissionPlanned` delivered again while the mission is DISPATCHING: the earlier attempt
+    crashed between claim and record (a running dispatch holds the event's HandlerRun row, so a
+    second worker waits for it instead). The robot may have the mission: never resend, but make
+    sure someone is told (once)."""
+    async with sessions() as session, session.begin():
+        mission = await repo.lock_mission(session, mission_id)
+        if mission is None or mission.state is not MissionState.DISPATCHING:
+            return
+        if mission.dispatch_uncertain:
+            return
+        mission.dispatch_uncertain = True
+        outbox.add(
+            session,
+            MissionDispatchFailed(mission_id=mission.id, robot_id=mission.robot_id, uncertain=True),
+        )
+        logger.error("Mission %s: dispatch was interrupted; the robot may have it", mission_id)
+        # TODO(P3B): a periodic sweeper for DISPATCHING missions, and an admin "resolve" action.
+
+
 async def _has_active_mission(session: AsyncSession, robot_id: uuid.UUID) -> bool:
     found = await session.scalar(
         select(Mission.id).where(
@@ -260,6 +285,7 @@ async def _plan(
                 shelf=s.shelf,
                 is_return=s.is_return,
                 allowed_models=allowed.get(s.destination_id),
+                stale=destinations[s.destination_id].stale,
                 parcels=[
                     ParcelFacts(
                         id=str(pid),
