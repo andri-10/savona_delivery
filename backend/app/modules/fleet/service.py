@@ -1,18 +1,20 @@
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.robots.base import Destination, RobotRef
 from app.core import outbox
+from app.core.clock import clock
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.pagination import PageParams
 from app.core.state_machine import StateMachine
 from app.modules.fleet import repository as repo
-from app.modules.fleet.events import MissionPlanned
+from app.modules.fleet.events import MissionPlanned, RobotStateChanged
 from app.modules.fleet.models import (
     Mission,
     MissionStop,
@@ -29,6 +31,7 @@ from app.modules.fleet.schemas import (
     RobotState,
     Shelf,
 )
+from app.modules.parcels import service as parcels_service
 
 
 async def get_destination(
@@ -96,10 +99,49 @@ MISSION_FLOW = StateMachine[MissionState](
 )
 
 
-def set_robot_state(robot: Robot, target: RobotState) -> None:
-    if robot.state is not target:
+def _robot_path(current: RobotState, target: RobotState) -> list[RobotState] | None:
+    """Shortest chain of allowed transitions (e.g. ERROR → IDLE → DELIVERING)."""
+    frontier: list[list[RobotState]] = [[current]]
+    seen = {current}
+    while frontier:
+        path = frontier.pop(0)
+        for nxt in ROBOT_FLOW.transitions.get(path[-1], frozenset()):
+            if nxt in seen:
+                continue
+            if nxt is target:
+                return [*path[1:], nxt]
+            seen.add(nxt)
+            frontier.append([*path, nxt])
+    return None
+
+
+def set_robot_state(
+    session: AsyncSession,
+    robot: Robot,
+    target: RobotState,
+    at: datetime | None = None,
+    *,
+    observed: bool = False,
+) -> bool:
+    """Move the robot to `target` and emit `RobotStateChanged`; returns whether it changed.
+
+    One allowed transition, else 409. `observed=True` (telemetry only: the robot *is* in that
+    state) accepts a chain of allowed transitions, e.g. ERROR → IDLE → DELIVERING."""
+    if robot.state is target:
+        return False
+    if observed:
+        if _robot_path(robot.state, target) is None:
+            ROBOT_FLOW.check(robot.state, target)  # raises invalid_transition
+    else:
         ROBOT_FLOW.check(robot.state, target)
-        robot.state = target
+    previous = robot.state
+    robot.state = target
+    robot.state_since = at or clock.now()
+    outbox.add(
+        session,
+        RobotStateChanged(robot_id=robot.id, from_state=previous.value, to_state=target.value),
+    )
+    return True
 
 
 def set_mission_state(mission: Mission, target: MissionState) -> None:
@@ -194,8 +236,9 @@ async def plan_mission(
     *,
     planning_run_id: uuid.UUID | None = None,
 ) -> Mission:
-    """Store a mission (delivery: the robot's return point is appended as the last stop) and
-    emit `MissionPlanned`. Nothing reaches the robot here: dispatch validates and claims it."""
+    """Store a mission (delivery: the robot's return point is appended as the last stop), assign
+    its parcels (AT_DEPOT → ASSIGNED; 409 if one is not at the depot) and emit `MissionPlanned`.
+    Nothing reaches the robot here: dispatch validates and claims it."""
     mission = Mission(
         robot_id=robot.id,
         planning_run_id=planning_run_id,
@@ -213,6 +256,7 @@ async def plan_mission(
         session.add(row)
         await session.flush()
         session.add_all(MissionStopParcel(stop_id=row.id, parcel_id=p) for p in stop.parcel_ids)
+        await parcels_service.assign_all(session, stop.parcel_ids)
     if mission_type is MissionType.delivery:
         if robot.return_destination_id is None:
             raise AppError("no_return_destination", "The robot has no return destination", 409)

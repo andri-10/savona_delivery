@@ -29,6 +29,24 @@ from app.core.clock import clock
 from app.core.events import HandlerContext, handles
 from app.core.stream_hub import STREAM_CHANNEL, StreamHub
 from app.modules.customers import service as customers_service
+from app.modules.fleet import repository as fleet_repo
+from app.modules.fleet import views as fleet_views
+from app.modules.fleet.events import (
+    BatteryLow,
+    ChargingCompleted,
+    MissionAborted,
+    MissionConfirmed,
+    MissionDispatched,
+    MissionDispatchFailed,
+    MissionFinished,
+    MissionRejected,
+    RobotArrivedAtStop,
+    RobotError,
+    RobotLeftStop,
+    RobotMoved,
+    RobotOffline,
+    RobotStateChanged,
+)
 from app.modules.identity import service as identity_service
 from app.modules.identity.schemas import Role
 from app.modules.notifications import repository as repo
@@ -39,9 +57,13 @@ from app.modules.notifications.schemas import (
     AlertCode,
     AlertEvent,
     AlertOut,
+    MissionUpdatedEvent,
     NotificationCreatedEvent,
     ParcelRemovedEvent,
     ParcelUpdatedEvent,
+    RobotPositionEvent,
+    RobotPositionOut,
+    RobotUpdatedEvent,
 )
 from app.modules.parcels import service as parcels_service
 from app.modules.parcels.events import ParcelLinkedToCustomer, ParcelRemoved, ParcelStateChanged
@@ -59,6 +81,8 @@ ALERT_TEXT = {
     AlertCode.retry_limit_reached: "A parcel reached the delivery retry limit.",
     AlertCode.event_handler_failed: "A background step failed repeatedly and was given up; "
     "see the worker log.",
+    AlertCode.mission_aborted: "A mission was stopped or given up; its parcels are back in the "
+    "depot list. Check where the robot and its load are.",
 }
 
 
@@ -72,9 +96,46 @@ async def _customer_users(session: AsyncSession, customer_id: uuid.UUID | None) 
     return [user_id] if user_id else []
 
 
+ROBOT_EVENTS = (
+    RobotStateChanged,
+    RobotOffline,
+    RobotError,
+    BatteryLow,
+    ChargingCompleted,
+)
+MISSION_EVENTS = (
+    MissionDispatched,
+    MissionConfirmed,
+    MissionFinished,
+    MissionAborted,
+    MissionRejected,
+    MissionDispatchFailed,
+    RobotArrivedAtStop,
+    RobotLeftStop,
+)
+
+
+async def _carrying_customers(session: AsyncSession, robot_id: uuid.UUID) -> set[uuid.UUID]:
+    """Customers with a parcel OUT_FOR_DELIVERY on this robot's current mission (CU-2)."""
+    mission_id = await fleet_repo.active_mission_id(session, robot_id)
+    if mission_id is None:
+        return set()
+    parcel_ids = await fleet_repo.parcel_ids_of_mission(session, mission_id)
+    return await parcels_service.customers_out_for_delivery(session, parcel_ids)
+
+
 async def _audience(session: AsyncSession, event: Any) -> tuple[bool, list[uuid.UUID]]:
     """(admin stream?, customer user ids)."""
     match event:
+        case RobotMoved():
+            users = [
+                u
+                for c in await _carrying_customers(session, event.robot_id)
+                for u in await _customer_users(session, c)
+            ]
+            return True, users
+        case _ if isinstance(event, ROBOT_EVENTS + MISSION_EVENTS):
+            return True, []
         case ParcelStateChanged() | ParcelLinkedToCustomer() | ParcelRemoved():
             return True, await _customer_users(session, event.customer_id)
         case NotificationCreated():
@@ -85,7 +146,14 @@ async def _audience(session: AsyncSession, event: Any) -> tuple[bool, list[uuid.
 
 
 @handles(
-    ParcelStateChanged, ParcelLinkedToCustomer, ParcelRemoved, NotificationCreated, AdminAlertRaised
+    ParcelStateChanged,
+    ParcelLinkedToCustomer,
+    ParcelRemoved,
+    NotificationCreated,
+    AdminAlertRaised,
+    RobotMoved,
+    *ROBOT_EVENTS,
+    *MISSION_EVENTS,
 )
 async def publish_to_streams(session: AsyncSession, event: Any, ctx: HandlerContext) -> None:
     admin, user_ids = await _audience(session, event)
@@ -156,11 +224,49 @@ async def render(session: AsyncSession, viewer: Viewer, event: Any) -> BaseModel
                     at=event.at,
                 )
             )
+        case RobotMoved():
+            if not viewer.is_admin and (
+                viewer.customer_id is None
+                or viewer.customer_id not in await _carrying_customers(session, event.robot_id)
+            ):
+                return None  # only while the robot carries this customer's parcel
+            robot = await fleet_views.robot_out(session, event.robot_id)
+            if robot is None:
+                return None
+            return RobotPositionEvent(
+                robot=RobotPositionOut(
+                    robot_id=robot.id,
+                    state=robot.state,
+                    x=robot.x,
+                    y=robot.y,
+                    yaw=robot.yaw,
+                    battery_pct=robot.battery_pct,
+                    speed_mps=robot.speed_mps,
+                    ts=robot.last_seen_at or clock.now(),
+                )
+            )
+        case _ if isinstance(event, ROBOT_EVENTS):
+            if not viewer.is_admin:
+                return None
+            robot = await fleet_views.robot_out(session, event.robot_id)
+            return RobotUpdatedEvent(robot=robot) if robot else None
+        case _ if isinstance(event, MISSION_EVENTS):
+            if not viewer.is_admin:
+                return None
+            mission = await fleet_views.mission_out(session, event.mission_id)
+            return MissionUpdatedEvent(mission=mission) if mission else None
     return None
 
 
 events.register_event_types(
-    ParcelStateChanged, ParcelLinkedToCustomer, ParcelRemoved, NotificationCreated, AdminAlertRaised
+    ParcelStateChanged,
+    ParcelLinkedToCustomer,
+    ParcelRemoved,
+    NotificationCreated,
+    AdminAlertRaised,
+    RobotMoved,
+    *ROBOT_EVENTS,
+    *MISSION_EVENTS,
 )
 
 

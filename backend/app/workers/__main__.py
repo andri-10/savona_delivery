@@ -1,8 +1,9 @@
 """Worker process entry point: `python -m app.workers`.
 
-Runs the outbox dispatcher (P2) and, later, the telemetry pollers (P3) and the planning
-orchestrator (P4). Only one worker may be active: it holds a Postgres advisory lock for its
-whole life; a second instance waits as a standby until the lock is free.
+Runs the outbox dispatcher (P2) and the robot telemetry poller (P3, read-only towards the
+robots), and later the planning orchestrator (P4). Only one worker may be active: it holds a
+Postgres advisory lock for its whole life; a second instance waits as a standby until the lock
+is free.
 """
 
 import asyncio
@@ -14,11 +15,13 @@ from collections.abc import Awaitable, Callable
 import asyncpg
 
 from app.adapters.notify.factory import get_notifier
+from app.adapters.robots.factory import get_robot_gateway
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_sessionmaker
 from app.core.logging import configure_logging
 from app.core.outbox import OUTBOX_CHANNEL
 from app.core.pg_listen import PgListener, asyncpg_dsn
+from app.modules.fleet.telemetry import Telemetry, rules_from
 from app.workers import handlers  # noqa: F401  # registers every event handler
 from app.workers.dispatcher import Dispatcher
 
@@ -110,8 +113,18 @@ async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -
         retry_base_seconds=settings.outbox_retry_base_seconds,
     )
     listener = PgListener(dsn, {OUTBOX_CHANNEL: lambda _: wake.set()}, on_connect=wake.set)
+    telemetry = Telemetry(
+        sessions=get_sessionmaker(),
+        gateway=get_robot_gateway(),
+        rules=rules_from(settings),
+        sample_s=settings.telemetry_sample_seconds,
+        position_event_s=settings.telemetry_position_event_seconds,
+    )
     try:
         await asyncio.gather(
+            supervise(
+                "telemetry", lambda: telemetry.run(stop, settings.telemetry_poll_seconds), stop
+            ),
             supervise(
                 "outbox_dispatcher",
                 lambda: dispatcher.run(stop, wake, settings.outbox_poll_seconds),

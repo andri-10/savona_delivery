@@ -146,7 +146,7 @@ async def _claim_once(
         if await _has_active_mission(session, robot.id):
             problems.append(Problem("robot_has_active_mission", "Another mission is running"))
         if problems:
-            _reject(session, mission, problems)
+            await _reject(session, mission, problems)
             return DispatchResult("rejected", tuple(problems))
         service.set_mission_state(mission, MissionState.DISPATCHING)
         mission.dispatch_claimed_at = clock.now()
@@ -159,11 +159,11 @@ async def _reject_after_race(sessions: SessionFactory, mission_id: uuid.UUID) ->
     async with sessions() as session, session.begin():
         mission = await repo.lock_mission(session, mission_id)
         if mission is not None and mission.state is MissionState.PLANNED:
-            _reject(session, mission, [problem])
+            await _reject(session, mission, [problem])
     return DispatchResult("rejected", (problem,))
 
 
-def _reject(session: AsyncSession, mission: Mission, problems: list[Problem]) -> None:
+async def _reject(session: AsyncSession, mission: Mission, problems: list[Problem]) -> None:
     service.set_mission_state(mission, MissionState.ABORTED)
     mission.aborted_reason = AbortReason.validation_failed
     mission.validation_errors = [p.as_dict() for p in problems]
@@ -174,6 +174,7 @@ def _reject(session: AsyncSession, mission: Mission, problems: list[Problem]) ->
             mission_id=mission.id,
             robot_id=mission.robot_id,
             codes=sorted({p.code for p in problems}),
+            parcel_ids=await repo.parcel_ids_of_mission(session, mission.id),
         ),
     )
     logger.warning(
@@ -201,20 +202,32 @@ async def _record(sessions: SessionFactory, mission_id: uuid.UUID, outcome: Outc
                 else RobotState.DELIVERING
             )
             if service.ROBOT_FLOW.can(robot.state, busy):
-                robot.state = busy  # else telemetry has moved it on already
-            outbox.add(session, MissionDispatched(mission_id=mission.id, robot_id=robot.id))
+                service.set_robot_state(session, robot, busy, now)  # else telemetry moved it
+            outbox.add(
+                session,
+                MissionDispatched(
+                    mission_id=mission.id,
+                    robot_id=robot.id,
+                    parcel_ids=await repo.parcel_ids_of_mission(session, mission.id),
+                ),
+            )
             logger.info("Mission %s dispatched to %s", mission.id, robot.name)
-            # TODO(P4): parcels ASSIGNED → OUT_FOR_DELIVERY, "on its way" (+ access code).
+            # Parcels go OUT_FOR_DELIVERY in parcels/handlers.py. TODO(P4): "on its way" + code.
         elif outcome == "failed":
             service.set_mission_state(mission, MissionState.ABORTED)
             mission.aborted_reason = AbortReason.dispatch_failed
             mission.finished_at = now
             outbox.add(
                 session,
-                MissionDispatchFailed(mission_id=mission.id, robot_id=robot.id, uncertain=False),
+                MissionDispatchFailed(
+                    mission_id=mission.id,
+                    robot_id=robot.id,
+                    uncertain=False,
+                    parcel_ids=await repo.parcel_ids_of_mission(session, mission.id),
+                ),
             )
             logger.warning("Mission %s: the robot did not take it", mission.id)
-            # TODO(P4): parcels back to AT_DEPOT, re-plan once.
+            # Parcels go back to AT_DEPOT in parcels/handlers.py. TODO(P4): re-plan once.
         else:
             mission.dispatch_uncertain = True  # stays DISPATCHING: never resent
             outbox.add(
@@ -222,7 +235,7 @@ async def _record(sessions: SessionFactory, mission_id: uuid.UUID, outcome: Outc
                 MissionDispatchFailed(mission_id=mission.id, robot_id=robot.id, uncertain=True),
             )
             logger.error("Mission %s: no answer from the robot; it may be driving", mission.id)
-            # TODO(P3B): telemetry confirms (robot occupied with our destinations) or aborts.
+            # Telemetry (fleet/telemetry.py) confirms it or aborts it; never resent.
 
 
 async def _flag_stranded_claim(sessions: SessionFactory, mission_id: uuid.UUID) -> None:
@@ -242,7 +255,7 @@ async def _flag_stranded_claim(sessions: SessionFactory, mission_id: uuid.UUID) 
             MissionDispatchFailed(mission_id=mission.id, robot_id=mission.robot_id, uncertain=True),
         )
         logger.error("Mission %s: dispatch was interrupted; the robot may have it", mission_id)
-        # TODO(P3B): a periodic sweeper for DISPATCHING missions, and an admin "resolve" action.
+        # Telemetry resolves it: running → DISPATCHED/IN_PROGRESS, idle past a timeout → ABORTED.
 
 
 async def _has_active_mission(session: AsyncSession, robot_id: uuid.UUID) -> bool:

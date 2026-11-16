@@ -130,3 +130,21 @@ async def parcels_on_other_active_missions(
         )
     )
     return set(rows)
+
+
+async def active_mission_id(session: AsyncSession, robot_id: uuid.UUID) -> uuid.UUID | None:
+    return await session.scalar(
+        select(Mission.id).where(
+            Mission.robot_id == robot_id, Mission.state.in_(ACTIVE_MISSION_STATES)
+        )
+    )
+
+
+async def parcel_ids_of_mission(session: AsyncSession, mission_id: uuid.UUID) -> list[uuid.UUID]:
+    rows = await session.scalars(
+        select(MissionStopParcel.parcel_id)
+        .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+        .where(MissionStop.mission_id == mission_id)
+        .order_by(MissionStop.seq)
+    )
+    return list(rows)

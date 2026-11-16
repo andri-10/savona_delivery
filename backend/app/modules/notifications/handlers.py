@@ -10,7 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters.notify.base import EmailMessage
 from app.core.events import HandlerContext, handles
 from app.modules.customers import service as customers_service
-from app.modules.fleet.events import MissionDispatchFailed, MissionRejected
+from app.modules.fleet.events import (
+    BatteryLow,
+    MissionAborted,
+    MissionDispatchFailed,
+    MissionRejected,
+    RobotError,
+    RobotOffline,
+)
 from app.modules.identity import service as identity_service
 from app.modules.notifications import repository as repo
 from app.modules.notifications import service
@@ -159,3 +166,32 @@ async def alert_dispatch_failed(
     session: AsyncSession, event: MissionDispatchFailed, ctx: HandlerContext
 ) -> None:
     service.raise_alert(session, AlertCode.dispatch_failed, robot_id=event.robot_id)
+
+
+@handles(RobotOffline)
+async def alert_robot_offline(
+    session: AsyncSession, event: RobotOffline, ctx: HandlerContext
+) -> None:
+    service.raise_alert(session, AlertCode.robot_offline, robot_id=event.robot_id)
+
+
+@handles(RobotError)
+async def alert_robot_error(session: AsyncSession, event: RobotError, ctx: HandlerContext) -> None:
+    service.raise_alert(session, AlertCode.robot_error, robot_id=event.robot_id)
+
+
+@handles(BatteryLow)
+async def alert_battery_low(session: AsyncSession, event: BatteryLow, ctx: HandlerContext) -> None:
+    service.raise_alert(session, AlertCode.battery_low, robot_id=event.robot_id)
+
+
+@handles(MissionAborted)
+async def alert_mission_aborted(
+    session: AsyncSession, event: MissionAborted, ctx: HandlerContext
+) -> None:
+    code = (
+        AlertCode.dispatch_failed
+        if event.reason == "dispatch_failed"
+        else AlertCode.mission_aborted
+    )
+    service.raise_alert(session, code, robot_id=event.robot_id)
