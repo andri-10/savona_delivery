@@ -72,9 +72,27 @@ class Settings(BaseSettings):
     tactile_token_tr3_2: SecretStr = SecretStr("")
     tactile_token_tr4_1: SecretStr = SecretStr("")
     tactile_access_code_field: str | None = None  # TODO(B1): unknown until the TR4 dev manual
+    # Fake mode reaches only these hosts (fail closed if a real address is left in the DB).
+    fake_robot_hosts: str = "fake-robot-1,fake-robot-2,fake-robot-3,localhost,127.0.0.1"
+    robot_http_timeout_s: float = 5
+    # TODO(B3): set true once Tactile confirms that a parking mission to the charger docks.
+    tactile_charge_via_parking: bool = False
     telemetry_poll_seconds: float = 2
     telemetry_offline_after_seconds: float = 15
     rosbridge_enabled: bool = True
+
+    # mission validation (planning/validation.py)
+    parcels_per_shelf: int = 1  # paper: one parcel per shelf
+    # TODO(B4): a TR4's open shelf for one standard stop; off until the shelf mapping is known.
+    tr4_open_shelf_enabled: bool = False
+    validation_speed_mps: float = 0.8  # paper's planning speed (real max 1.2 m/s)
+    validation_drain_moving_wh_per_min: float = 1.4
+    validation_drain_waiting_wh_per_min: float = 1.0
+    # TODO(B8): the real wait timeout is a portal setting; assume the worst case per stop.
+    validation_stop_wait_s: float = 120
+    validation_route_factor: float = 1.3  # straight lines underestimate real paths
+    # Until the energy module (P5) knows the EMS level: e_min of the strictest level (Table I).
+    validation_battery_reserve_pct: float = 20
 
     # planner
     planner_mode: Literal["reference", "http"] = "reference"
@@ -124,6 +142,10 @@ class Settings(BaseSettings):
         except ValueError as exc:
             raise ValueError("FERNET_KEY must be a valid Fernet key in prod") from exc
         return self
+
+    @property
+    def fake_robot_host_set(self) -> frozenset[str]:
+        return frozenset(h.strip().lower() for h in self.fake_robot_hosts.split(",") if h.strip())
 
     @property
     def secure_cookies(self) -> bool:

@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.config import Destination, Settings, get_settings, load_destinations
 from app.sim import FakeRobot, MissionRefused
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("fake_robot")
 
 
