@@ -108,3 +108,11 @@ def test_access_log_hides_stream_tokens() -> None:
 
     assert "eyJabc" not in record.getMessage()
     assert "token=***&x=1" in record.getMessage()
+
+
+def test_the_database_password_is_redacted_in_logs_too() -> None:
+    settings = Settings(
+        _env_file=None,
+        database_url="postgresql+asyncpg://savona:db-pass-123@db:5432/savona",
+    )
+    assert "db-pass-123" in settings.secret_values()

@@ -6,6 +6,7 @@ from typing import Literal
 from cryptography.fernet import Fernet
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import make_url
 
 # Keys of the execute_mission body that the B1 access-code field must never overwrite.
 _RESERVED_MISSION_KEYS = {"destinations", "mission_type", "loop_mission"}
@@ -45,6 +46,14 @@ class Settings(BaseSettings):
     reset_max_requests_per_email: int = 3
     fernet_key: SecretStr = SecretStr("")
     cors_origins: str = "http://localhost:5173"
+
+    # events and SSE
+    outbox_poll_seconds: float = 0.5
+    outbox_max_attempts: int = 5
+    outbox_retry_base_seconds: float = 5
+    stream_max_seconds: float = 900
+    stream_poll_seconds: float = 15
+    stream_replay_minutes: float = 60
 
     # email
     notify_email: Literal["off", "smtp"] = "smtp"
@@ -134,7 +143,11 @@ class Settings(BaseSettings):
             self.tactile_token_tr3_2,
             self.tactile_token_tr4_1,
         ]
-        return [s.get_secret_value() for s in secrets if s.get_secret_value()]
+        values = [s.get_secret_value() for s in secrets if s.get_secret_value()]
+        db_password = make_url(self.database_url).password
+        if db_password:
+            values.append(str(db_password))
+        return values
 
 
 @lru_cache

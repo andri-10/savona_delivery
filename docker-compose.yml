@@ -96,6 +96,8 @@ services:
   worker:
     <<: *backend
     command: ["python", "-m", "app.workers"]
+    # The worker goes back to standby by itself when it loses its DB lock; this covers crashes.
+    restart: unless-stopped
     depends_on:
       backend:
         condition: service_healthy

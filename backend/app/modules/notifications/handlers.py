@@ -1,0 +1,146 @@
+"""Event handlers that create inbox notifications, admin alerts and optional emails.
+
+Each runs in the worker in its own transaction, at least once. They read the *current* state
+before acting and dedupe through `Notification.dedupe_key`, so a redelivered or reordered event
+never creates a second notification.
+"""
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.adapters.notify.base import EmailMessage
+from app.core.events import HandlerContext, handles
+from app.modules.customers import service as customers_service
+from app.modules.identity import service as identity_service
+from app.modules.notifications import repository as repo
+from app.modules.notifications import service
+from app.modules.notifications.events import NotificationCreated
+from app.modules.notifications.schemas import AlertCode, NotificationPayload, NotificationType
+from app.modules.parcels import service as parcels_service
+from app.modules.parcels.events import ParcelLinkedToCustomer, ParcelRemoved, ParcelStateChanged
+from app.modules.parcels.schemas import ParcelState
+
+EMAIL_FOOTER = (
+    "\n\nYou get these emails because email notifications are on in your profile. "
+    "Turn them off there at any time."
+)
+
+
+async def _notify_at_depot(session: AsyncSession, parcel: parcels_service.ParcelBrief) -> None:
+    if parcel.customer_id is None:
+        return
+    user_id = await customers_service.user_id_for_customer(session, parcel.customer_id)
+    if user_id is None:
+        return
+    await service.create(
+        session,
+        user_id=user_id,
+        type_=NotificationType.parcel_at_depot,
+        title="Your parcel is at the campus depot",
+        body=f"Parcel {parcel.tracking_code} from {parcel.courier_company} has arrived at the "
+        "campus depot. A robot will bring it to your building; we will tell you when it is on "
+        "its way.",
+        # Once per parcel: a parcel reaches the depot from the van only once.
+        dedupe_key=f"parcel_at_depot:{parcel.id}",
+        payload=NotificationPayload(parcel_id=parcel.id),
+    )
+
+
+@handles(ParcelStateChanged)
+async def notify_parcel_state(
+    session: AsyncSession, event: ParcelStateChanged, ctx: HandlerContext
+) -> None:
+    if event.customer_id is None:
+        return
+    parcel = await parcels_service.brief(session, event.parcel_id)
+    if parcel is None or parcel.customer_id != event.customer_id:
+        return
+    if event.from_state == ParcelState.ANNOUNCED and event.to_state == ParcelState.AT_DEPOT:
+        await _notify_at_depot(session, parcel)
+    elif event.to_state == ParcelState.FAILED:
+        user_id = await customers_service.user_id_for_customer(session, event.customer_id)
+        if user_id is None:
+            return
+        await service.create(
+            session,
+            user_id=user_id,
+            type_=NotificationType.parcel_failed,
+            title="Delivery attempt failed",
+            body=f"The robot could not hand over parcel {parcel.tracking_code}. It goes back to "
+            "the campus depot and will be delivered again.",
+            dedupe_key=f"parcel_failed:{ctx.event_id}",  # one per failed attempt
+            payload=NotificationPayload(parcel_id=parcel.id),
+        )
+    # OUT_FOR_DELIVERY ("on its way") and DELIVERED come with planning (P4). The TR4 access
+    # code itself never goes into a notification, email, outbox payload or stream message:
+    # they are stored, replayed and mailed. The text only says the code can be viewed in the
+    # app (GET /customer/parcels/{id}/access-code).
+
+
+@handles(ParcelLinkedToCustomer)
+async def notify_linked_parcel(
+    session: AsyncSession, event: ParcelLinkedToCustomer, ctx: HandlerContext
+) -> None:
+    """A customer verified after their parcel had already reached the depot."""
+    parcel = await parcels_service.brief(session, event.parcel_id)
+    if parcel is None or parcel.customer_id != event.customer_id:
+        return
+    if parcel.state is ParcelState.AT_DEPOT:
+        await _notify_at_depot(session, parcel)
+
+
+@handles(ParcelRemoved)
+async def notify_parcel_removed(
+    session: AsyncSession, event: ParcelRemoved, ctx: HandlerContext
+) -> None:
+    if event.customer_id is None:
+        return
+    user_id = await customers_service.user_id_for_customer(session, event.customer_id)
+    if user_id is None:
+        return
+    code = event.tracking_code or "(unknown)"
+    company = event.courier_company or "the courier"
+    await service.create(
+        session,
+        user_id=user_id,
+        type_=NotificationType.parcel_removed,
+        title="Parcel no longer expected",
+        body=f"{company} removed parcel {code} from its delivery to the campus. Contact the "
+        "courier if you think this is a mistake.",
+        dedupe_key=f"parcel_removed:{event.parcel_id}",
+        payload=NotificationPayload(),  # the parcel no longer exists: nothing to link to
+    )
+
+
+@handles(ParcelStateChanged)
+async def alert_unmatched_recipient(
+    session: AsyncSession, event: ParcelStateChanged, ctx: HandlerContext
+) -> None:
+    """Parcel entered for an email without a verified customer: it cannot be planned."""
+    if event.from_state is not None or event.customer_id is not None:
+        return
+    parcel = await parcels_service.brief(session, event.parcel_id)
+    if parcel is not None and parcel.customer_id is None:
+        service.raise_alert(session, AlertCode.unmatched_recipient, parcel_id=parcel.id)
+
+
+@handles(NotificationCreated)
+async def email_notification(
+    session: AsyncSession, event: NotificationCreated, ctx: HandlerContext
+) -> None:
+    """Optional email copy (user setting `notify_email`; NOTIFY_EMAIL picks SMTP or log).
+
+    Sent inside the handler's transaction: if the commit then fails, the email can go out twice.
+    Acceptable for email only; do not copy this pattern for robot commands (`core/events.py`)."""
+    notification = await repo.get_notification(session, event.notification_id, event.user_id)
+    if notification is None:
+        return
+    contact = await identity_service.email_contact(session, event.user_id)
+    if contact is None or not contact.wants_email:
+        return
+    await ctx.notifier.send_email(
+        EmailMessage(
+            to=contact.email,
+            subject=notification.title,
+            body=notification.body + EMAIL_FOOTER,
+        )
+    )

@@ -447,3 +447,25 @@ async def verified_customer_user_ids(
     return await repo.verified_users_by_email(
         session, [normalize_email(e) for e in emails], Role.customer
     )
+
+
+@dataclass(frozen=True)
+class EmailContact:
+    email: str
+    wants_email: bool  # the user's `notify_email` preference
+
+
+async def email_contact(session: AsyncSession, user_id: uuid.UUID) -> EmailContact | None:
+    """Where to send optional notification emails; None for unknown or unverified users."""
+    user = await repo.get_user(session, user_id)
+    if user is None or not user.email_verified:
+        return None
+    return EmailContact(email=user.email, wants_email=user.notify_email)
+
+
+async def stream_still_allowed(
+    session: AsyncSession, user_id: uuid.UUID, role: Role, token_version: int
+) -> bool:
+    """Re-checked by open SSE streams: deleted users, role changes and password resets end them."""
+    user = await repo.get_user(session, user_id)
+    return user is not None and user.role is role and user.token_version == token_version

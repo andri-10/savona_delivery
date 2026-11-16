@@ -844,7 +844,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Mark one notification as read */
+        /**
+         * Mark one notification as read
+         * @description Idempotent: an already read notification keeps its first `read_at`.
+         */
         post: operations["customer_mark_notification_read"];
         delete?: never;
         options?: never;
@@ -861,7 +864,7 @@ export interface paths {
         };
         /**
          * SSE: own parcel updates, assigned robot positions, new notifications
-         * @description Robot positions only for robots carrying the caller's parcels while OUT_FOR_DELIVERY. Supports `Last-Event-ID`. Closed by the server after at most 15 min; reconnect with a fresh stream token.
+         * @description Robot positions only for robots carrying the caller's parcels while OUT_FOR_DELIVERY. Each event has an `id`; resume with `Last-Event-ID` or `?last_event_id=`. A `: heartbeat` comment every 15 s. Closed by the server after at most 15 min, or at once when the password is reset; reconnect with a fresh stream token.
          */
         get: operations["customer_stream"];
         put?: never;
@@ -879,7 +882,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** SSE: parcels, robots, missions, planning runs and alerts */
+        /**
+         * SSE: parcels, robots, missions, planning runs and alerts
+         * @description Each event has an `id`; resume with `Last-Event-ID` or `?last_event_id=`. A `: heartbeat` comment every 15 s; closed by the server after at most 15 min.
+         */
         get: operations["admin_stream"];
         put?: never;
         post?: never;
@@ -1103,7 +1109,7 @@ export interface components {
          * AlertCode
          * @enum {string}
          */
-        AlertCode: "robot_offline" | "robot_error" | "battery_low" | "dispatch_failed" | "plan_rejected" | "unmatched_recipient" | "retry_limit_reached";
+        AlertCode: "robot_offline" | "robot_error" | "battery_low" | "dispatch_failed" | "plan_rejected" | "unmatched_recipient" | "retry_limit_reached" | "event_handler_failed";
         /** AlertEvent */
         AlertEvent: {
             /**
@@ -1849,7 +1855,7 @@ export interface components {
          * NotificationType
          * @enum {string}
          */
-        NotificationType: "parcel_at_depot" | "parcel_on_its_way" | "robot_at_stop" | "parcel_delivered" | "parcel_failed";
+        NotificationType: "parcel_at_depot" | "parcel_removed" | "parcel_on_its_way" | "robot_at_stop" | "parcel_delivered" | "parcel_failed";
         /** Page[AdminCustomerOut] */
         Page_AdminCustomerOut_: {
             /** Items */
@@ -1998,6 +2004,22 @@ export interface components {
              * @description TR3 shelf ≤ 10 kg, TR4 compartment ≤ 30 kg
              */
             weight_kg: number;
+        };
+        /**
+         * ParcelRemovedEvent
+         * @description The courier deleted the parcel before arrival: drop it from lists and caches.
+         */
+        ParcelRemovedEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "parcel.removed";
+            /**
+             * Parcel Id
+             * Format: uuid
+             */
+            parcel_id: string;
         };
         /**
          * ParcelState
@@ -6735,8 +6757,14 @@ export interface operations {
     };
     customer_stream: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description `id` of the last event received, for a new EventSource after a fresh stream token. Resumes within the last hour; older or unknown ids start live. */
+                last_event_id?: number | null;
+            };
+            header?: {
+                /** @description Sent by the browser when EventSource reconnects by itself. */
+                "Last-Event-ID"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -6800,8 +6828,14 @@ export interface operations {
     };
     admin_stream: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description `id` of the last event received, for a new EventSource after a fresh stream token. Resumes within the last hour; older or unknown ids start live. */
+                last_event_id?: number | null;
+            };
+            header?: {
+                /** @description Sent by the browser when EventSource reconnects by itself. */
+                "Last-Event-ID"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };

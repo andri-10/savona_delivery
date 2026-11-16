@@ -9,10 +9,16 @@ class VanArrivalAnnounced:
     courier_id: uuid.UUID
     expected_at: datetime
 
+    def aggregate_key(self) -> str:
+        return f"van_arrival:{self.van_arrival_id}"
+
 
 @dataclass(frozen=True)
 class VanArrivalCancelled:
     van_arrival_id: uuid.UUID
+
+    def aggregate_key(self) -> str:
+        return f"van_arrival:{self.van_arrival_id}"
 
 
 @dataclass(frozen=True)
@@ -21,3 +27,6 @@ class ParcelsArrived:
 
     van_arrival_id: uuid.UUID
     parcel_ids: list[uuid.UUID]
+
+    def aggregate_key(self) -> str:
+        return f"van_arrival:{self.van_arrival_id}"

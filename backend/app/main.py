@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -11,6 +13,8 @@ from app.core.config import get_settings
 from app.core.db import dispose_engine
 from app.core.errors import ErrorOut, install_error_handlers
 from app.core.logging import configure_logging
+from app.core.pg_listen import PgListener, asyncpg_dsn
+from app.core.stream_hub import STREAM_CHANNEL, StreamHub
 from app.modules.customers import router as customers
 from app.modules.energy import router as energy
 from app.modules.fleet import router as fleet
@@ -24,9 +28,22 @@ API_PREFIX = "/api/v1"
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    yield
-    await dispose_engine()
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # LISTEN app_events → wake the open SSE streams of this process (domain-events skill).
+    hub: StreamHub = app.state.stream_hub
+    stop = asyncio.Event()
+    listener = PgListener(
+        asyncpg_dsn(get_settings().database_url), {STREAM_CHANNEL: hub.wake}, on_connect=hub.wake
+    )
+    task = asyncio.create_task(listener.run(stop), name="stream-listener")
+    try:
+        yield
+    finally:
+        hub.close()
+        stop.set()
+        with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+            await asyncio.wait_for(task, timeout=10)
+        await dispose_engine()
 
 
 def build_api_router() -> APIRouter:
@@ -77,6 +94,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     install_error_handlers(app)
+    app.state.stream_hub = StreamHub()
     app.include_router(build_api_router())
     return app
 

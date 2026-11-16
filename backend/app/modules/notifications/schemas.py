@@ -12,6 +12,7 @@ from app.modules.planning.schemas import PlanningRunOut
 
 class NotificationType(StrEnum):
     parcel_at_depot = "parcel_at_depot"
+    parcel_removed = "parcel_removed"  # the courier took an announced parcel off the delivery
     parcel_on_its_way = "parcel_on_its_way"  # EV-2 / CU-3 (+ access code hint for TR4)
     robot_at_stop = "robot_at_stop"
     parcel_delivered = "parcel_delivered"
@@ -56,6 +57,7 @@ class AlertCode(StrEnum):
     plan_rejected = "plan_rejected"
     unmatched_recipient = "unmatched_recipient"
     retry_limit_reached = "retry_limit_reached"
+    event_handler_failed = "event_handler_failed"  # a background step gave up after retries
 
 
 class AlertOut(BaseModel):
@@ -73,6 +75,13 @@ class AlertOut(BaseModel):
 class ParcelUpdatedEvent(BaseModel):
     type: Literal["parcel.updated"] = "parcel.updated"
     parcel: CustomerParcelOut
+
+
+class ParcelRemovedEvent(BaseModel):
+    """The courier deleted the parcel before arrival: drop it from lists and caches."""
+
+    type: Literal["parcel.removed"] = "parcel.removed"
+    parcel_id: UUID
 
 
 class RobotPositionEvent(BaseModel):
@@ -111,11 +120,12 @@ class AlertEvent(BaseModel):
 
 
 CustomerStreamEvent = Annotated[
-    ParcelUpdatedEvent | RobotPositionEvent | NotificationCreatedEvent,
+    ParcelUpdatedEvent | ParcelRemovedEvent | RobotPositionEvent | NotificationCreatedEvent,
     Field(discriminator="type"),
 ]
 AdminStreamEvent = Annotated[
     AdminParcelUpdatedEvent
+    | ParcelRemovedEvent
     | RobotUpdatedEvent
     | RobotPositionEvent
     | MissionUpdatedEvent
