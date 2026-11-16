@@ -1,7 +1,8 @@
 """Demo data: `uv run python -m app.seed` (idempotent; matches rows by name).
 
 Loads the campus map (robot destinations + buildings) so customer sign-up works on a fresh
-database. Demo users and robots are added with the fleet/planning phases.
+database, and the demo fleet from ROBOTS_CONFIG (2 x TR3 + 1 x TR4 on the docker fake robots
+unless a local robots.yaml says otherwise). Existing robots are never overwritten.
 """
 
 import asyncio
@@ -16,6 +17,7 @@ from app.core.db import dispose_engine, get_sessionmaker
 from app.core.logging import configure_logging
 from app.modules.customers import service as customers_service
 from app.modules.fleet import service as fleet_service
+from app.modules.fleet.robots_config import load_robots_config
 from app.modules.fleet.schemas import DestinationKind
 
 CAMPUS_MAP = Path(__file__).parent / "seed_data" / "campus_map.json"
@@ -49,12 +51,25 @@ async def seed_campus(session: AsyncSession) -> tuple[int, int]:
     return len(campus["destinations"]), len(campus["buildings"])
 
 
+async def seed_robots(session: AsyncSession) -> tuple[int, int]:
+    """(created, already there). Needs the campus destinations (return/charging points)."""
+    created = existing = 0
+    for cfg in load_robots_config(get_settings().robots_config):
+        _, new = await fleet_service.ensure_robot(session, cfg)
+        created, existing = created + new, existing + (not new)
+    return created, existing
+
+
 async def main() -> None:
     async with get_sessionmaker()() as session:
         destinations, buildings = await seed_campus(session)
+        created, existing = await seed_robots(session)
         await session.commit()
     await dispose_engine()
-    print(f"Seeded {destinations} robot destinations and {buildings} buildings.")
+    print(
+        f"Seeded {destinations} robot destinations, {buildings} buildings and "
+        f"{created} robots ({existing} already there)."
+    )
 
 
 if __name__ == "__main__":

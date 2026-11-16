@@ -273,6 +273,26 @@ async def get_for_customer(
     )
 
 
+@dataclass(frozen=True)
+class LoadFacts:
+    """What mission validation needs about a parcel on a robot."""
+
+    id: uuid.UUID
+    customer_id: uuid.UUID | None
+    requires_locked: bool
+    weight_kg: float | None
+    state: ParcelState
+
+
+async def load_facts(
+    session: AsyncSession, parcel_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, LoadFacts]:
+    return {
+        p.id: LoadFacts(p.id, p.customer_id, p.requires_locked, p.weight_kg, p.state)
+        for p in await repo.many(session, parcel_ids)
+    }
+
+
 async def customer_snapshot(
     session: AsyncSession, parcel_id: uuid.UUID, customer_id: uuid.UUID
 ) -> CustomerParcelOut | None:

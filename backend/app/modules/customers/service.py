@@ -205,6 +205,18 @@ async def buildings_for_destinations(
     }
 
 
+async def allowed_models_for_destinations(
+    session: AsyncSession, destination_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, frozenset[str]]:
+    """destination id → robot models its building allows (B5). Destinations without a building
+    are absent (not a delivery point)."""
+    return {
+        b.destination_id: frozenset(b.allowed_models)
+        for b in await repo.buildings_with_destinations(session, destination_ids)
+        if b.destination_id is not None
+    }
+
+
 async def upsert_building(
     session: AsyncSession,
     *,

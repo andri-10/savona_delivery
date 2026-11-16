@@ -904,7 +904,7 @@ export interface components {
          * @description Fixed reasons only: free text could carry robot URLs/IPs from exception messages.
          * @enum {string}
          */
-        AbortReason: "stopped_by_admin" | "stopped_on_robot" | "dispatch_failed" | "robot_error" | "robot_offline" | "unknown";
+        AbortReason: "stopped_by_admin" | "stopped_on_robot" | "dispatch_failed" | "validation_failed" | "robot_error" | "robot_offline" | "unknown";
         /** AccessCodeOut */
         AccessCodeOut: {
             /**
@@ -1764,7 +1764,7 @@ export interface components {
          * MissionState
          * @enum {string}
          */
-        MissionState: "PLANNED" | "DISPATCHED" | "IN_PROGRESS" | "COMPLETED" | "ABORTED";
+        MissionState: "PLANNED" | "DISPATCHING" | "DISPATCHED" | "IN_PROGRESS" | "COMPLETED" | "ABORTED";
         /** MissionStopOut */
         MissionStopOut: {
             /**

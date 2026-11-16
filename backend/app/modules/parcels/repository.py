@@ -26,6 +26,15 @@ async def get(session: AsyncSession, parcel_id: uuid.UUID, *, fresh: bool = Fals
     return await session.get(Parcel, parcel_id, populate_existing=fresh)
 
 
+async def many(session: AsyncSession, parcel_ids: Sequence[uuid.UUID]) -> list[Parcel]:
+    if not parcel_ids:
+        return []
+    query = (
+        select(Parcel).where(Parcel.id.in_(parcel_ids)).execution_options(populate_existing=True)
+    )
+    return list(await session.scalars(query))
+
+
 async def for_arrival(session: AsyncSession, van_arrival_id: uuid.UUID) -> list[Parcel]:
     return list(
         await session.scalars(
