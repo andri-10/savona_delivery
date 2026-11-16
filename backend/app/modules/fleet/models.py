@@ -87,6 +87,7 @@ class Robot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     state_since: Mapped[datetime | None]
     destination_index: Mapped[int | None]  # robot's index in the last reading
     battery_low_reported: Mapped[bool] = mapped_column(default=False, server_default="false")
+    last_healthy_at: Mapped[datetime | None]  # give-up clock for OFFLINE/ERROR missions
 
 
 class RobotSample(Base):

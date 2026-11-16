@@ -303,6 +303,10 @@ async def load_facts(
     }
 
 
+async def failed_among(session: AsyncSession, parcel_ids: Sequence[uuid.UUID]) -> list[uuid.UUID]:
+    return [p.id for p in await repo.many(session, parcel_ids) if p.state is ParcelState.FAILED]
+
+
 async def customers_out_for_delivery(
     session: AsyncSession, parcel_ids: Sequence[uuid.UUID]
 ) -> set[uuid.UUID]:

@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Sequence
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -146,5 +147,30 @@ async def parcel_ids_of_mission(session: AsyncSession, mission_id: uuid.UUID) ->
         .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
         .where(MissionStop.mission_id == mission_id)
         .order_by(MissionStop.seq)
+    )
+    return list(rows)
+
+
+async def planned_older_than(session: AsyncSession, age: timedelta) -> list[uuid.UUID]:
+    # Database time, like `created_at` itself.
+    rows = await session.scalars(
+        select(Mission.id).where(Mission.state == "PLANNED", Mission.created_at < func.now() - age)
+    )
+    return list(rows)
+
+
+async def aborted_parcel_ids(
+    session: AsyncSession, robot_id: uuid.UUID, since: datetime
+) -> list[uuid.UUID]:
+    """Parcels of this robot's missions aborted since `since`."""
+    rows = await session.scalars(
+        select(MissionStopParcel.parcel_id)
+        .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+        .join(Mission, Mission.id == MissionStop.mission_id)
+        .where(
+            Mission.robot_id == robot_id,
+            Mission.state == "ABORTED",
+            Mission.finished_at >= since,
+        )
     )
     return list(rows)

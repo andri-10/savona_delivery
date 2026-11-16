@@ -11,6 +11,7 @@ from app.adapters.robots.base import RobotStatus
 from app.modules.fleet.interpret import (
     Aborted,
     Arrived,
+    BackAtDepot,
     BatteryLowFact,
     ChargingDone,
     Confirmed,
@@ -190,6 +191,26 @@ def test_an_error_past_give_up_aborts_the_mission() -> None:
     assert run(recent, curr, mission()) == (RobotState.ERROR, [])
 
 
+def test_an_error_while_still_driving_our_route_is_not_given_up() -> None:
+    """E.g. cloud_is_fine false in LAN mode: the robot goes on delivering."""
+    prev = robot(state=RobotState.ERROR, state_since=ago(300), last_x=10.0, last_y=3.0)
+    curr = status(ROUTE, cloud_is_fine=False, x=14.0, y=4.0)
+    assert run(prev, curr, mission())[1] == []
+
+
+def test_flapping_between_error_and_offline_does_not_postpone_giving_up() -> None:
+    prev = robot(state=RobotState.ERROR, state_since=ago(5), last_healthy_at=ago(300))
+    curr = status(ROUTE, network_is_fine=False)
+    assert run(prev, curr, mission())[1] == [Aborted(AbortReason.robot_error)]
+
+
+def test_unknown_bookkeeping_counts_as_long_ago() -> None:
+    prev = robot(
+        state=RobotState.OFFLINE, state_since=None, last_seen_at=ago(18000), last_healthy_at=None
+    )
+    assert run(prev, None, mission())[1] == [Aborted(AbortReason.robot_offline)]
+
+
 def test_recovery_from_an_error() -> None:
     assert run(robot(state=RobotState.ERROR), status()) == (RobotState.IDLE, [])
 
@@ -232,21 +253,34 @@ def test_leaving_a_stop_collected_or_timed_out_b8(
     assert state is RobotState.DELIVERING
 
 
-@pytest.mark.parametrize(
-    ("gap_s", "outcome"),
-    [(2, StopOutcome.CONFIRMED), (60, StopOutcome.TIMED_OUT)],
-    ids=["tapped before we could see it", "too long a gap to tell"],
-)
-def test_a_stop_we_never_saw_waiting(gap_s: float, outcome: StopOutcome) -> None:
+@pytest.mark.parametrize("gap_s", [1, 2, 60], ids=["1 s", "2 s", "60 s"])
+def test_a_stop_we_never_saw_waiting_is_never_delivered(gap_s: float) -> None:
+    """B8 fail-safe: the index may advance on arrival, a stop may be skipped, the countdown may
+    be missing. Without seeing the wait, the parcel comes back (FAILED), never DELIVERED."""
     prev = robot(last_seen_at=ago(gap_s), last_index=0, last_wait_s=0)
     facts = run(prev, status(ROUTE, current_destination_index=1), mission())[1]
-    assert facts == [Arrived(1), Left(1, outcome)]
+    assert facts == [Arrived(1), Left(1, StopOutcome.TIMED_OUT)]
+
+
+def test_an_index_that_advances_on_arrival_does_not_deliver() -> None:
+    prev = robot(last_seen_at=ago(2), last_index=0, last_wait_s=0)
+    curr = status(ROUTE, current_destination_index=1, wait_remaining_time=30.0)
+    facts = run(prev, curr, mission())[1]
+    assert Left(1, StopOutcome.CONFIRMED) not in facts
 
 
 def test_several_stops_passed_between_readings_are_all_recorded() -> None:
     prev = robot(last_seen_at=ago(2), last_index=0, last_wait_s=30.0)
     facts = run(prev, status(ROUTE, current_destination_index=2), mission(arrived=(1,)))[1]
-    assert facts == [Left(1, StopOutcome.CONFIRMED), Arrived(2), Left(2, StopOutcome.CONFIRMED)]
+    assert facts == [Left(1, StopOutcome.CONFIRMED), Arrived(2), Left(2, StopOutcome.TIMED_OUT)]
+
+
+def test_a_slow_previous_answer_cannot_turn_a_timeout_into_a_delivery() -> None:
+    """The previous reading is timestamped when it was *asked for*: with 2 s latency then, the
+    gap counts 3.2 s, not the 1.5 s between the two answers."""
+    prev = robot(last_seen_at=ago(3.2), last_index=0, last_wait_s=3.0)
+    facts = run(prev, status(ROUTE, current_destination_index=1), mission(arrived=(1,)))[1]
+    assert facts == [Left(1, StopOutcome.TIMED_OUT)]
 
 
 def test_heading_back_is_returning() -> None:
@@ -255,10 +289,21 @@ def test_heading_back_is_returning() -> None:
     assert run(robot(), curr, m) == (RobotState.RETURNING, [])
 
 
+HOME = robot(state=RobotState.RETURNING, return_point=POINTS["DEPOT"])
+
+
 def test_back_at_the_return_point_the_mission_is_finished() -> None:
     curr = status(ROUTE, current_destination_index=2, occupied=False)
     m = mission(arrived=(1, 2), left=(1, 2))
-    assert run(robot(state=RobotState.RETURNING), curr, m) == (RobotState.IDLE, [Finished()])
+    assert run(HOME, curr, m) == (RobotState.IDLE, [Finished(), BackAtDepot()])
+
+
+def test_not_occupied_on_the_last_leg_is_not_finished_b8() -> None:
+    on_the_way = status(ROUTE, current_destination_index=2, occupied=False, x=30.0, y=8.0)
+    m = mission(arrived=(1, 2), left=(1, 2))
+    state, facts = run(HOME, on_the_way, m)
+    assert Finished() not in facts
+    assert state is RobotState.RETURNING
 
 
 @pytest.mark.parametrize(
@@ -275,6 +320,19 @@ def test_an_aborted_mission(stop_requested: bool, reason: AbortReason) -> None:
 def test_stopped_while_we_had_not_seen_it_run() -> None:
     m = mission(MissionState.DISPATCHED, claimed_s_ago=3, stop_requested=True)
     assert run(robot(), status(), m) == (RobotState.IDLE, [Aborted(AbortReason.stopped_by_admin)])
+
+
+def test_a_stop_during_an_unanswered_dispatch_waits_for_the_dispatch_to_settle() -> None:
+    early = mission(MissionState.DISPATCHING, claimed_s_ago=3, stop_requested=True)
+    assert run(robot(), status(), early)[1] == []  # the request may still reach the robot
+    late = mission(MissionState.DISPATCHING, claimed_s_ago=40, stop_requested=True)
+    assert run(robot(), status(), late)[1] == [Aborted(AbortReason.stopped_by_admin)]
+
+
+def test_idle_at_the_return_point_releases_held_parcels() -> None:
+    home = robot(return_point=POINTS["DEPOT"])
+    assert run(home, status())[1] == [BackAtDepot()]
+    assert run(home, status(x=20.0))[1] == []  # stopped somewhere on campus
 
 
 # ---------- unanswered dispatches (never resent) ----------

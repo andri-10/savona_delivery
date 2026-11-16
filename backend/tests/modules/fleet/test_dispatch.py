@@ -43,8 +43,8 @@ from tests.modules.notifications.helpers import drain, outbox_rows, parcel_at_de
 LIMITS = Limits(charge_via_parking=True)
 IDLE = {
     "current_mission_destinations": [],
-    "x": 0.0,
-    "y": 0.0,
+    "x": 1.0,  # where tests.factories puts every destination, the robot's depot included
+    "y": 2.0,
     "yaw": 0.0,
     "battery_percentage": 90.0,
     "current_destination_index": 0,

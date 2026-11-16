@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.robots.base import RobotStatus
@@ -29,6 +29,7 @@ from tests.modules.fleet.test_interpret import status
 from tests.modules.notifications.helpers import drain, outbox_rows
 
 RULES = Rules(offline_after_s=15, give_up_s=120, dispatch_resolve_s=30)
+DEPOT_XY = (1.0, 2.0)
 
 
 @pytest.fixture
@@ -64,6 +65,8 @@ class Run:
         base = status(
             occupied=on_route,
             last_mission_type="delivery",
+            x=DEPOT_XY[0],  # tests.factories puts the robot's depot (every destination) here
+            y=DEPOT_XY[1],
         ).model_dump()
         base["current_mission_destinations"] = points if on_route else []
         return RobotStatus.model_validate(base | changes)
@@ -209,9 +212,84 @@ async def test_a_robot_that_goes_offline_mid_mission_is_given_up_after_the_timeo
         MissionState.ABORTED,
         AbortReason.robot_offline,
     )
-    assert await run.parcel_states() == [ParcelState.AT_DEPOT]
+    # Still on the robot, wherever it is: FAILED (never stuck OUT_FOR_DELIVERY, not plannable).
+    assert await run.parcel_states() == [ParcelState.FAILED]
     assert {"robot_offline", "mission_aborted"} <= set(await alerts(db_session))
     assert len(await outbox_rows(db_session, "RobotOffline")) == 1
+
+    await run.read(on_route=False)  # answers again, idle at its depot: parcels are back
+    await drain(dispatcher)
+    assert await run.parcel_states() == [ParcelState.AT_DEPOT]
+
+
+async def test_held_parcels_stay_failed_while_the_robot_is_away_from_its_depot(
+    run: Run, dispatcher: Dispatcher
+) -> None:
+    await run.read(occupied=False, last_mission_aborted=True, x=30.0, y=9.0)  # stopped en route
+    await run.read(on_route=False, x=30.0, y=9.0)
+    await drain(dispatcher)
+    assert await run.parcel_states() == [ParcelState.FAILED]
+
+    await run.read(on_route=False)  # someone brought it back
+    await drain(dispatcher)
+    assert await run.parcel_states() == [ParcelState.AT_DEPOT]
+
+
+async def test_a_mission_is_not_finished_before_the_robot_is_back_b8(
+    run: Run, dispatcher: Dispatcher
+) -> None:
+    await run.read(wait_remaining_time=40.0)
+    await run.read(wait_remaining_time=20.0)
+    await run.read(current_destination_index=1, occupied=False, x=20.0, y=5.0)  # last leg
+    assert (await run.mission()).state is MissionState.IN_PROGRESS
+
+    await run.read(current_destination_index=1, occupied=False)
+    assert (await run.mission()).state is MissionState.COMPLETED
+
+
+async def test_a_planned_mission_that_was_never_dispatched_releases_its_parcels(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    telemetry: Telemetry,
+    clock: FixedClock,
+    dispatcher: Dispatcher,
+) -> None:
+    from app.modules.fleet import service as fleet_service
+    from app.modules.fleet.models import RobotDestination
+    from app.modules.fleet.schemas import MissionType, Shelf
+    from tests.factories import make_building, make_robot, make_user
+    from tests.modules.notifications.helpers import parcel_at_depot
+
+    robot = await make_robot(db_session)
+    destination = await db_session.scalar(select(RobotDestination).limit(1))
+    assert destination is not None
+    customer = await make_user(db_session, building=await make_building(db_session))
+    parcel_id, _, _ = await parcel_at_depot(client, db_session, customer, code="NEVER-SENT")
+    mission = await fleet_service.plan_mission(
+        db_session,
+        robot,
+        MissionType.delivery,
+        [fleet_service.PlannedStop(destination.id, Shelf.top, [uuid.UUID(parcel_id)])],
+    )
+    await db_session.commit()
+    mission_id = mission.id
+    # its MissionPlanned dispatch step "failed" (retry=False): nothing will dispatch it
+
+    assert await telemetry.release_stale_planned() == 0  # too early
+    await db_session.execute(
+        update(Mission)
+        .where(Mission.id == mission_id)
+        .values(created_at=func.now() - timedelta(minutes=11))
+    )
+    await db_session.commit()
+    assert await telemetry.release_stale_planned() == 1
+    await drain(dispatcher)
+
+    db_session.expire_all()
+    m = await db_session.get(Mission, mission_id)
+    assert m is not None and m.aborted_reason is AbortReason.dispatch_failed
+    state = await db_session.scalar(select(Parcel.state).where(Parcel.id == uuid.UUID(parcel_id)))
+    assert state is ParcelState.AT_DEPOT
 
 
 async def test_a_robot_error_is_reported_and_the_mission_given_up_if_it_lasts(
@@ -232,7 +310,7 @@ async def test_a_robot_error_is_reported_and_the_mission_given_up_if_it_lasts(
         MissionState.ABORTED,
         AbortReason.robot_error,
     )
-    assert await run.parcel_states() == [ParcelState.AT_DEPOT]
+    assert await run.parcel_states() == [ParcelState.FAILED]
     assert {"robot_error", "mission_aborted"} <= set(await alerts(db_session))
     assert len(await outbox_rows(db_session, "RobotError")) == 1
 
@@ -245,7 +323,7 @@ async def test_a_mission_aborted_on_the_robot_returns_its_parcels(
 
     mission = await run.mission()
     assert mission.aborted_reason is AbortReason.stopped_on_robot
-    assert await run.parcel_states() == [ParcelState.AT_DEPOT]
+    assert await run.parcel_states() == [ParcelState.FAILED]  # held until the robot is back
     assert "mission_aborted" in await alerts(db_session)
     timeline_note = await db_session.scalar(
         select(func.count()).select_from(Parcel).where(Parcel.attempts == 1)
@@ -337,7 +415,7 @@ async def test_samples_are_downsampled_and_position_events_throttled(
     run: Run, db_session: AsyncSession
 ) -> None:
     for i in range(10):
-        await run.read(after_s=2, x=float(i))
+        await run.read(after_s=2, x=DEPOT_XY[0] + i)
 
     samples = await db_session.scalar(
         select(func.count()).select_from(RobotSample).where(RobotSample.robot_id == run.robot_id)
@@ -351,4 +429,7 @@ def test_robot_error_messages_lose_urls_and_addresses() -> None:
     assert sanitize_robot_text("fail at http://robot:18080/x and 192.168.1.20:9090") == (
         "fail at [redacted] and [redacted]"
     )
-    assert len(sanitize_robot_text("x" * 500)) == 200
+    assert "robot-7.lan" not in sanitize_robot_text("cannot reach robot-7.lan:9090")
+    assert "fe80" not in sanitize_robot_text("link fe80::1ff:fe23:4567:890a down")
+    assert "abcdef" not in sanitize_robot_text("token abcdefABCDEF0123456789abcdef rejected")
+    assert len(sanitize_robot_text("too long " * 60)) == 200

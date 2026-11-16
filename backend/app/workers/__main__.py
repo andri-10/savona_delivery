@@ -119,6 +119,7 @@ async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -
         rules=rules_from(settings),
         sample_s=settings.telemetry_sample_seconds,
         position_event_s=settings.telemetry_position_event_seconds,
+        planned_timeout_s=settings.telemetry_planned_timeout_seconds,
     )
     try:
         await asyncio.gather(

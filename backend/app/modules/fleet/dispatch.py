@@ -188,7 +188,16 @@ async def _record(sessions: SessionFactory, mission_id: uuid.UUID, outcome: Outc
     async with sessions() as session, session.begin():
         mission = await repo.lock_mission(session, mission_id)
         if mission is None or mission.state is not MissionState.DISPATCHING:
-            logger.warning("Mission %s changed while dispatching; result not recorded", mission_id)
+            logger.error("Mission %s changed while dispatching; result not recorded", mission_id)
+            if mission is not None and outcome in ("dispatched", "uncertain"):
+                # The robot may be driving a mission we already closed: tell an admin (never
+                # stop or resend automatically).
+                outbox.add(
+                    session,
+                    MissionDispatchFailed(
+                        mission_id=mission.id, robot_id=mission.robot_id, uncertain=True
+                    ),
+                )
             return
         robot = await repo.lock_robot(session, mission.robot_id)
         assert robot is not None
@@ -327,6 +336,7 @@ async def _plan(
         loop_mission=False,
         has_access_code=False,  # TODO(P4): AccessCode for locked TR4 stops (D13, B1)
     )
+    home = destinations.get(robot.return_destination_id) if robot.return_destination_id else None
     facts = RobotFacts(
         name=robot.name,
         model=robot.model.value,
@@ -336,5 +346,6 @@ async def _plan(
         battery_capacity_wh=robot.battery_capacity_wh,
         return_destination=name(robot.return_destination_id),
         charging_destination=name(robot.charging_destination_id),
+        return_point=(home.x, home.y) if home else None,
     )
     return plan, facts

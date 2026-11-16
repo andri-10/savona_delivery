@@ -168,3 +168,15 @@ class MissionDispatchFailed:
 
     def aggregate_key(self) -> str:
         return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class ParcelsBackAtDepot:
+    """The robot is idle at its return point again: parcels held as FAILED after an aborted
+    mission are physically back (D18) and can be planned again."""
+
+    robot_id: uuid.UUID
+    parcel_ids: list[uuid.UUID] = field(default_factory=list)
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"

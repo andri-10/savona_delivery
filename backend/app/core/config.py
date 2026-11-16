@@ -91,10 +91,13 @@ class Settings(BaseSettings):
     telemetry_charge_done_pct: float = Field(default=100, ge=50, le=100)
     telemetry_charger_radius_m: float = Field(default=0.5, gt=0)
     # TODO(B8): stop outcome heuristic. Robot seconds per real second (1 for real robots; the
-    # docker fake robots run FAKE_ROBOT_TIME_SCALE times faster) and the shortest possible wait
-    # at a stop (a portal setting).
+    # docker fake robots run FAKE_ROBOT_TIME_SCALE times faster).
     telemetry_robot_time_scale: float = Field(default=1, ge=1)
-    telemetry_min_stop_wait_s: float = Field(default=20, ge=5)
+    # "At the return point": a mission is only finished there, and deliveries start there.
+    telemetry_return_radius_m: float = Field(default=1.0, gt=0, le=5)
+    # A PLANNED mission never dispatched after this (its dispatch step failed): its parcels are
+    # released back to the depot (never sent).
+    telemetry_planned_timeout_seconds: float = Field(default=600, ge=60)
     rosbridge_enabled: bool = True
 
     # mission validation (planning/validation.py)
@@ -145,6 +148,18 @@ class Settings(BaseSettings):
                 f"execute_mission key ({', '.join(sorted(_RESERVED_MISSION_KEYS))})"
             )
         return value
+
+    @model_validator(mode="after")
+    def _dispatch_resolve_outlasts_a_dispatch(self) -> "Settings":
+        # An unanswered dispatch may still land on the robot for a whole HTTP timeout: never
+        # decide "it does not have it" before that is over.
+        minimum = 3 * self.robot_http_timeout_s + self.telemetry_poll_seconds
+        if self.telemetry_dispatch_resolve_seconds < minimum:
+            raise ValueError(
+                f"TELEMETRY_DISPATCH_RESOLVE_SECONDS must be at least {minimum:.0f} "
+                "(3 x ROBOT_HTTP_TIMEOUT_S + TELEMETRY_POLL_SECONDS)"
+            )
+        return self
 
     @model_validator(mode="after")
     def _prod_needs_real_secrets(self) -> "Settings":

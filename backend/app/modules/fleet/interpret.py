@@ -31,7 +31,9 @@ from app.modules.fleet.schemas import (
 )
 
 ACTIVE = (MissionState.DISPATCHING, MissionState.DISPATCHED, MissionState.IN_PROGRESS)
-LEFT_EARLY_S = 1.0  # B8: left with more than this still on the countdown → someone tapped
+# B8: left with more than this still on the countdown → someone tapped. Generous, because the
+# countdown is rounded and readings are timestamped on our side, not the robot's.
+LEFT_EARLY_S = 3.0
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,10 @@ class RobotView:
     battery_pct: float | None
     battery_low_reported: bool
     charger: tuple[float, float] | None  # its charging destination (x, y)
+    return_point: tuple[float, float] | None = None  # its return destination (x, y)
+    last_x: float | None = None
+    last_y: float | None = None
+    last_healthy_at: datetime | None = None  # last answer with every health flag fine
 
 
 @dataclass(frozen=True)
@@ -81,7 +87,7 @@ class Rules:
     charge_done_pct: float = 100
     charger_radius_m: float = 0.5
     robot_time_scale: float = 1
-    min_stop_wait_s: float = 20
+    return_radius_m: float = 1.0
 
 
 # ---------- facts ----------
@@ -133,6 +139,11 @@ class Aborted:
     reason: AbortReason
 
 
+@dataclass(frozen=True)
+class BackAtDepot:
+    """Idle at its return point with no mission: parcels held after an abort can be released."""
+
+
 Fact = (
     WentOffline
     | Errored
@@ -143,6 +154,7 @@ Fact = (
     | Left
     | Finished
     | Aborted
+    | BackAtDepot
 )
 
 
@@ -179,7 +191,8 @@ def interpret(
         given_up = (
             not healthy
             and prev.state is RobotState.ERROR
-            and _since(prev, at) >= rules.give_up_s
+            and _unhealthy_for(prev, at) >= rules.give_up_s
+            and not (ours and _progressing(prev, curr))  # still driving our route: wait
             and not any(isinstance(f, Finished | Aborted) for f in out.facts)
         )
         if given_up:
@@ -188,6 +201,13 @@ def interpret(
     ended = any(isinstance(f, Finished | Aborted) for f in out.facts)
     running = mission is not None and ours and not ended
     out.robot_state = _robot_state(prev, curr, mission if running else None, rules, healthy)
+    if (
+        out.robot_state is RobotState.IDLE
+        and not running
+        and not curr.mission_in_progress
+        and _near(curr, prev.return_point, rules.return_radius_m)
+    ):
+        out.facts.append(BackAtDepot())
     if prev.state is RobotState.CHARGING and out.robot_state in (
         RobotState.IDLE,
         RobotState.DELIVERING,
@@ -208,7 +228,7 @@ def _no_answer(
     out.robot_state = RobotState.OFFLINE
     if prev.state is not RobotState.OFFLINE:
         out.facts.append(WentOffline())
-    elif mission is not None and _since(prev, at) >= rules.give_up_s:
+    elif mission is not None and _unhealthy_for(prev, at) >= rules.give_up_s:
         out.facts.append(Aborted(AbortReason.robot_offline))
     return out
 
@@ -226,7 +246,12 @@ def _mission_progress(
         # The robot does not show our route: it never got it, or lost it.
         idle = not curr.mission_in_progress
         waited = (at - mission.claimed_at).total_seconds() if mission.claimed_at else math.inf
-        if mission.stop_requested and idle:
+        # A dispatch may still be in flight: even after a stop, wait as long as for any
+        # unanswered dispatch before deciding the robot does not have it.
+        settled = (
+            mission.state is not MissionState.DISPATCHING or waited >= rules.dispatch_resolve_s
+        )
+        if mission.stop_requested and idle and settled:
             out.facts.append(Aborted(AbortReason.stopped_by_admin))
         elif idle and waited >= rules.dispatch_resolve_s:
             reason = (
@@ -257,7 +282,9 @@ def _mission_progress(
         and curr.wait_remaining_time > 0
     ):
         out.facts.append(Arrived(stop.seq))
-    if index >= last and not curr.occupied and curr.wait_remaining_time <= 0:
+    # B8: `occupied` may already be false on the last leg; only the return point itself counts.
+    at_return = _near(curr, prev.return_point, rules.return_radius_m)
+    if index >= last and not curr.occupied and curr.wait_remaining_time <= 0 and at_return:
         out.facts.append(Finished())
 
 
@@ -289,13 +316,12 @@ def classify_stop_outcome(
     prev: RobotView, stop: StopView, gap_robot_s: float, rules: Rules
 ) -> StopOutcome:
     """TODO(B8): the real "customer tapped" signal is rosbridge `input_at_waypoint/input`
-    (P5). Polling heuristic until then:
+    (P5). Polling heuristic until then, failing safe (a parcel is never wrongly DELIVERED; a
+    wrong TIMED_OUT only brings it back as FAILED):
     - we saw the robot waiting at this stop in the previous reading: CONFIRMED if the countdown
       still had more than LEFT_EARLY_S left when it moved on (robot time elapsed since then
-      subtracted), else TIMED_OUT;
-    - we never saw it waiting: CONFIRMED only if the gap between readings is shorter than any
-      possible wait (it must have been tapped at once); otherwise we cannot tell → TIMED_OUT
-      (the parcel comes back as FAILED, never wrongly DELIVERED)."""
+      subtracted, measured from the previous request's start so it is never underestimated);
+    - anything else (never seen waiting, a gap, a restart): TIMED_OUT."""
     seen_waiting_here = (
         stop.arrived
         and prev.last_index == stop.seq - 1
@@ -306,8 +332,6 @@ def classify_stop_outcome(
         assert prev.last_wait_s is not None
         left_with = prev.last_wait_s - gap_robot_s
         return StopOutcome.CONFIRMED if left_with > LEFT_EARLY_S else StopOutcome.TIMED_OUT
-    if not stop.arrived and gap_robot_s < rules.min_stop_wait_s:
-        return StopOutcome.CONFIRMED
     return StopOutcome.TIMED_OUT
 
 
@@ -372,5 +396,20 @@ def _at_charger(prev: RobotView, curr: RobotStatus, rules: Rules) -> bool:
     return math.hypot(curr.x - prev.charger[0], curr.y - prev.charger[1]) <= rules.charger_radius_m
 
 
-def _since(prev: RobotView, at: datetime) -> float:
-    return (at - prev.state_since).total_seconds() if prev.state_since else 0.0
+def _unhealthy_for(prev: RobotView, at: datetime) -> float:
+    """Time since the last healthy answer (not since the last state change, so flapping
+    ERROR/OFFLINE cannot postpone giving up). Unknown: as long as we know of."""
+    since = prev.last_healthy_at or prev.state_since or prev.last_seen_at
+    return (at - since).total_seconds() if since else math.inf
+
+
+def _progressing(prev: RobotView, curr: RobotStatus) -> bool:
+    if prev.last_index is not None and curr.current_destination_index != prev.last_index:
+        return True
+    if prev.last_x is None or prev.last_y is None:
+        return False
+    return math.hypot(curr.x - prev.last_x, curr.y - prev.last_y) > 0.2
+
+
+def _near(curr: RobotStatus, point: tuple[float, float] | None, radius: float) -> bool:
+    return point is not None and math.hypot(curr.x - point[0], curr.y - point[1]) <= radius

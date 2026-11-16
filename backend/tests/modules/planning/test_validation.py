@@ -51,8 +51,8 @@ MANUAL_STATUS: dict[str, Any] = {
     "error_message": "",
 }
 
-TR3 = RobotFacts("tr3-1", "TR3", RobotState.IDLE, 3, 0, 576, "DEPOT", "CHARGER_1")
-TR4 = RobotFacts("tr4-1", "TR4", RobotState.IDLE, 1, 1, 576, "DEPOT", "CHARGER_3")
+TR3 = RobotFacts("tr3-1", "TR3", RobotState.IDLE, 3, 0, 576, "DEPOT", "CHARGER_1", (0.0, 0.0))
+TR4 = RobotFacts("tr4-1", "TR4", RobotState.IDLE, 1, 1, 576, "DEPOT", "CHARGER_3", (0.0, 0.0))
 
 
 def status(**changes: Any) -> RobotStatus:
@@ -354,6 +354,13 @@ def test_rule8_battery_must_cover_the_route_plus_the_reserve() -> None:
 def test_rule8_the_route_starts_where_the_robot_is() -> None:
     far = status(battery_percentage=23, x=-500, y=-500)
     assert "battery_too_low" in codes(TR3, GOOD_TR3, far)
+
+
+def test_rule1_a_delivery_starts_at_the_depot_where_parcels_are_loaded() -> None:
+    elsewhere = status(x=20.0, y=5.0)  # stopped on campus, or still driving back (B8)
+    assert "robot_not_at_depot" in codes(TR3, GOOD_TR3, elsewhere)
+    assert "robot_not_at_depot" not in codes(TR3, GOOD_TR3, status(x=0.5, y=0.5))
+    assert "robot_not_at_depot" not in codes(TR3, GOOD_PARKING, elsewhere)  # charging is fine
 
 
 def test_rule8_parking_to_charge_is_never_blocked_by_a_low_battery() -> None:

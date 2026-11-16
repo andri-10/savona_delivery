@@ -140,6 +140,16 @@ class Scene:
         assert state is not None
         return state
 
+    async def until_back(self, parcel_id: str, limit_s: float = 400) -> bool:
+        """Advance until the parcel is AT_DEPOT again (the robot returned with it)."""
+        waited = 0.0
+        while waited < limit_s:
+            await self.tick(20)
+            waited += 20
+            if await self.parcel(parcel_id) is ParcelState.AT_DEPOT:
+                return True
+        return False
+
     async def fake(self, path: str, **params: Any) -> Any:
         res = await self.debug.post(path, params=params)
         res.raise_for_status()
@@ -258,12 +268,14 @@ async def test_a_robot_that_goes_offline_mid_mission(
         MissionState.ABORTED,
         AbortReason.robot_offline,
     )
-    assert await scene.parcel(parcel) is ParcelState.AT_DEPOT
+    assert await scene.parcel(parcel) is ParcelState.FAILED  # still on the robot
     codes = [a.payload["code"] for a in await outbox_rows(db_session, "AdminAlertRaised")]
     assert {"robot_offline", "mission_aborted"} <= set(codes)
     await scene.fake("/debug/online")
     await scene.tick(2)
     assert (await scene.robot()).state is not RobotState.OFFLINE
+    # The robot finishes its route on its own and comes back: so does the parcel.
+    assert await scene.until_back(parcel)
     assert (await scene.state())["missions_received"] == 1
 
 
@@ -284,8 +296,9 @@ async def test_a_robot_error_during_a_mission(
 
     mission = await scene.mission(mission_id)
     assert mission.aborted_reason is AbortReason.robot_error
-    assert await scene.parcel(parcel) is ParcelState.AT_DEPOT
+    assert await scene.parcel(parcel) is ParcelState.FAILED
     await scene.fake("/debug/recover")
+    assert await scene.until_back(parcel)
 
 
 async def test_battery_low_on_an_idle_robot(scene: Scene, db_session: AsyncSession) -> None:
@@ -314,7 +327,8 @@ async def test_an_admin_stops_the_robot_during_a_mission(
 
     mission = await scene.mission(mission_id)
     assert mission.aborted_reason is AbortReason.stopped_by_admin
-    assert await scene.parcel(parcel) is ParcelState.AT_DEPOT
+    # The robot stays where it stopped, parcel on board: FAILED until it is back at the depot.
+    assert await scene.parcel(parcel) is ParcelState.FAILED
     status = (await scene.state())["status"]
     assert status["last_mission_aborted"] is True and status["occupied"] is False
 
@@ -347,7 +361,9 @@ async def test_a_stranded_dispatching_mission_is_resolved_without_resending(
 async def test_a_stranded_dispatch_the_robot_did_get_is_confirmed(
     scene: Scene, client: AsyncClient, db_session: AsyncSession
 ) -> None:
-    # Sent, but the answer was lost: the robot runs it.
+    # Sent, but the answer was lost: the robot runs it. Sent here straight through the gateway,
+    # bypassing dispatch/validation on purpose; fake mode only (FAKE_ROBOT_HOSTS).
+    assert scene.gateway.mode == "fake"
     parcel = await _parcel_for_b1(client, db_session)
     mission_id = await scene.plan(parcel)
     mission = await scene.mission(mission_id)

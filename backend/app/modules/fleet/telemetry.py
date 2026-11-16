@@ -18,7 +18,7 @@ import math
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +38,7 @@ from app.modules.fleet.events import (
     MissionConfirmed,
     MissionDispatched,
     MissionFinished,
+    ParcelsBackAtDepot,
     RobotArrivedAtStop,
     RobotError,
     RobotLeftStop,
@@ -47,6 +48,7 @@ from app.modules.fleet.events import (
 from app.modules.fleet.interpret import (
     Aborted,
     Arrived,
+    BackAtDepot,
     BatteryLowFact,
     ChargingDone,
     Confirmed,
@@ -62,11 +64,20 @@ from app.modules.fleet.interpret import (
     interpret,
 )
 from app.modules.fleet.models import Mission, MissionStop, Robot, RobotSample
-from app.modules.fleet.schemas import MissionState, RobotState
+from app.modules.fleet.schemas import AbortReason, MissionState, RobotState
+from app.modules.parcels import service as parcels_service
 
 logger = logging.getLogger("app.fleet.telemetry")
 
-_URL_OR_IP = re.compile(r"(\w+://\S+)|(\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b)")
+HELD_PARCELS_DAYS = 7  # parcels of older aborted missions need an admin (P6)
+
+_URL_OR_IP = re.compile(
+    r"\w+://\S+"  # URLs
+    r"|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"  # IPv4 (+port)
+    r"|\[?\b[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}\b\]?"  # IPv6
+    r"|\b[\w.-]+:\d{2,5}\b"  # host:port
+    r"|\b[A-Za-z0-9_\-]{24,}\b"  # long token-like strings
+)
 
 
 def sanitize_robot_text(text: str) -> str:
@@ -84,7 +95,7 @@ def rules_from(settings: Settings) -> Rules:
         charge_done_pct=settings.telemetry_charge_done_pct,
         charger_radius_m=settings.telemetry_charger_radius_m,
         robot_time_scale=settings.robot_time_scale,
-        min_stop_wait_s=settings.telemetry_min_stop_wait_s,
+        return_radius_m=settings.telemetry_return_radius_m,
     )
 
 
@@ -104,6 +115,7 @@ class Telemetry:
     rules: Rules
     sample_s: float = 10
     position_event_s: float = 1
+    planned_timeout_s: float = 600
     _memory: dict[uuid.UUID, _Memory] = field(default_factory=dict)
 
     async def run(self, stop: asyncio.Event, poll_s: float) -> None:
@@ -113,6 +125,7 @@ class Telemetry:
                 await asyncio.wait_for(stop.wait(), timeout=poll_s)
 
     async def poll_all(self) -> None:
+        await self.release_stale_planned()
         async with self.sessions() as session:
             robot_ids = [r.id for r in await repo.list_robots(session)]
         results = await asyncio.gather(
@@ -130,15 +143,52 @@ class Telemetry:
                 return None
             ref = await service.robot_ref(session, robot)
         status: RobotStatus | None
+        started = clock.now()
         try:
             status = await self.gateway.get_status(ref)
         except GatewayError:
             status = None
-        return await self.apply(robot_id, status, clock.now())
+        return await self.apply(robot_id, status, clock.now(), started=started)
+
+    async def release_stale_planned(self) -> int:
+        """PLANNED missions whose dispatch step never ran or failed (it is retry=False) would
+        keep their parcels ASSIGNED forever. They were never sent: abort and release them."""
+        async with self.sessions() as session:
+            stale = await repo.planned_older_than(
+                session, timedelta(seconds=self.planned_timeout_s)
+            )
+        released = 0
+        for mission_id in stale:
+            async with self.sessions() as session, session.begin():
+                mission = await repo.lock_mission(session, mission_id)
+                if mission is None or mission.state is not MissionState.PLANNED:
+                    continue
+                service.set_mission_state(mission, MissionState.ABORTED)
+                mission.aborted_reason = AbortReason.dispatch_failed
+                mission.finished_at = clock.now()
+                outbox.add(
+                    session,
+                    MissionAborted(
+                        robot_id=mission.robot_id,
+                        mission_id=mission.id,
+                        reason=AbortReason.dispatch_failed.value,
+                        parcel_ids=await repo.parcel_ids_of_mission(session, mission.id),
+                    ),
+                )
+                logger.warning("Mission %s was never dispatched; parcels released", mission.id)
+                released += 1
+        return released
 
     async def apply(
-        self, robot_id: uuid.UUID, status: RobotStatus | None, at: datetime
+        self,
+        robot_id: uuid.UUID,
+        status: RobotStatus | None,
+        at: datetime,
+        *,
+        started: datetime | None = None,
     ) -> Interpretation | None:
+        """`at`: when the answer arrived; `started`: when it was asked for (stored as the
+        reading time, so the gap to the next reading is never underestimated, B8)."""
         async with self.sessions() as session, session.begin():
             mission_id = await repo.active_mission_id(session, robot_id)
             mission = await repo.lock_mission(session, mission_id) if mission_id else None
@@ -150,7 +200,7 @@ class Telemetry:
             view = await self._mission_view(session, mission, stops) if mission else None
             result = interpret(prev, status, at, view, self.rules)
             await self._apply_facts(session, robot, mission, stops, result, at)
-            moved = self._update_robot(robot, status, result, at)
+            moved = self._update_robot(robot, status, result, started or at)
             service.set_robot_state(session, robot, result.robot_state, at, observed=True)
             self._sample(session, robot, status, at)
             if moved:
@@ -165,6 +215,11 @@ class Telemetry:
             if robot.charging_destination_id
             else None
         )
+        home = (
+            await repo.get_destination(session, robot.return_destination_id)
+            if robot.return_destination_id
+            else None
+        )
         return RobotView(
             state=robot.state,
             state_since=robot.state_since,
@@ -174,6 +229,10 @@ class Telemetry:
             battery_pct=robot.battery_pct,
             battery_low_reported=robot.battery_low_reported,
             charger=(charger.x, charger.y) if charger else None,
+            return_point=(home.x, home.y) if home else None,
+            last_x=robot.x,
+            last_y=robot.y,
+            last_healthy_at=robot.last_healthy_at,
         )
 
     async def _mission_view(
@@ -229,6 +288,13 @@ class Telemetry:
                     outbox.add(session, BatteryLow(robot_id=robot.id, battery_pct=pct))
                 case ChargingDone(battery_pct=pct):
                     outbox.add(session, ChargingCompleted(robot_id=robot.id, battery_pct=pct))
+                case BackAtDepot():
+                    recent = await repo.aborted_parcel_ids(
+                        session, robot.id, at - timedelta(days=HELD_PARCELS_DAYS)
+                    )
+                    held = await parcels_service.failed_among(session, recent)
+                    if held:
+                        outbox.add(session, ParcelsBackAtDepot(robot_id=robot.id, parcel_ids=held))
                 case Confirmed() if mission is not None:
                     self._confirm(session, mission, all_parcels(), at)
                 case Arrived(seq=seq) if mission is not None and seq in by_seq:
@@ -308,10 +374,12 @@ class Telemetry:
     def _update_robot(
         self, robot: Robot, status: RobotStatus | None, result: Interpretation, at: datetime
     ) -> bool:
-        """Store the reading; True when the live map should get a position event."""
+        """Store the reading (timestamped `at`); True when the live map needs a position event."""
         robot.battery_low_reported = result.battery_low_reported
         if status is None:
             return False
+        if status.healthy:
+            robot.last_healthy_at = at
         if robot.last_seen_at is not None and robot.x is not None and robot.y is not None:
             dt = (at - robot.last_seen_at).total_seconds()
             dist = math.hypot(status.x - robot.x, status.y - robot.y)
