@@ -5838,6 +5838,7 @@
           "stopped_by_admin",
           "stopped_on_robot",
           "dispatch_failed",
+          "validation_failed",
           "robot_error",
           "robot_offline",
           "unknown"
@@ -8009,6 +8010,7 @@
         "type": "string",
         "enum": [
           "PLANNED",
+          "DISPATCHING",
           "DISPATCHED",
           "IN_PROGRESS",
           "COMPLETED",

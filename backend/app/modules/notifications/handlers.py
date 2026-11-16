@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters.notify.base import EmailMessage
 from app.core.events import HandlerContext, handles
 from app.modules.customers import service as customers_service
+from app.modules.fleet.events import MissionDispatchFailed, MissionRejected
 from app.modules.identity import service as identity_service
 from app.modules.notifications import repository as repo
 from app.modules.notifications import service
@@ -144,3 +145,17 @@ async def email_notification(
             body=notification.body + EMAIL_FOOTER,
         )
     )
+
+
+@handles(MissionRejected)
+async def alert_mission_rejected(
+    session: AsyncSession, event: MissionRejected, ctx: HandlerContext
+) -> None:
+    service.raise_alert(session, AlertCode.plan_rejected, robot_id=event.robot_id)
+
+
+@handles(MissionDispatchFailed)
+async def alert_dispatch_failed(
+    session: AsyncSession, event: MissionDispatchFailed, ctx: HandlerContext
+) -> None:
+    service.raise_alert(session, AlertCode.dispatch_failed, robot_id=event.robot_id)

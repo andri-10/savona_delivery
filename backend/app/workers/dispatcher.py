@@ -156,7 +156,9 @@ class Dispatcher:
             )
             if first_run is None:
                 return  # done before a crash or a lost "dispatched" update
-            await handler.func(session, event, HandlerContext(event_id, self._notifier))
+            await handler.func(
+                session, event, HandlerContext(event_id, self._notifier, self._sessions)
+            )
 
     async def _finish(self, event_id: int, failures: list[str], *, retryable: bool) -> None:
         async with self._sessions() as session, session.begin():

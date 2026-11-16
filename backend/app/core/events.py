@@ -19,6 +19,7 @@ or crash *will* run again. That is fine for email (at worst a duplicate), never 
 """
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, is_dataclass
 from typing import Any
 
@@ -27,11 +28,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.notify.base import Notifier
 
+type SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
+
 
 @dataclass(frozen=True)
 class HandlerContext:
     event_id: int  # outbox row id: stable across redeliveries, usable as a dedupe key
     notifier: Notifier
+    # Fresh sessions for handlers that must commit steps of their own (robot dispatch claims
+    # the mission before calling the robot). Normal handlers use the session they are given.
+    sessions: SessionFactory
 
 
 type Handler = Callable[[AsyncSession, Any, HandlerContext], Awaitable[None]]
