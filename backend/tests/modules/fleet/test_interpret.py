@@ -1,0 +1,368 @@
+"""interpret(): one robot reading → facts. Table-driven (B8: all status semantics live here)."""
+
+import uuid
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from app.adapters.robots.base import RobotStatus
+from app.modules.fleet.interpret import (
+    Aborted,
+    Arrived,
+    BatteryLowFact,
+    ChargingDone,
+    Confirmed,
+    Errored,
+    Finished,
+    Left,
+    MissionView,
+    RobotView,
+    Rules,
+    StopView,
+    WentOffline,
+    interpret,
+)
+from app.modules.fleet.schemas import (
+    AbortReason,
+    MissionState,
+    MissionType,
+    RobotState,
+    StopOutcome,
+)
+
+NOW = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+RULES = Rules()
+POINTS = {
+    "B1": (38.2, 10.4),
+    "B2": (70.5, 28.9),
+    "DEPOT": (0.0, 0.0),
+    "CHARGER_1": (-2.5, 1.2),
+}
+ROUTE = ("B1", "B2", "DEPOT")
+
+
+def ago(seconds: float) -> datetime:
+    return NOW - timedelta(seconds=seconds)
+
+
+def status(route: tuple[str, ...] = (), **changes: Any) -> RobotStatus:
+    base: dict[str, Any] = {
+        "current_mission_destinations": [
+            {"x": POINTS[n][0], "y": POINTS[n][1], "yaw": 0.0, "name": n} for n in route
+        ],
+        "x": 0.0,
+        "y": 0.0,
+        "yaw": 0.0,
+        "battery_percentage": 80.0,
+        "current_destination_index": 0,
+        "wait_remaining_time": 0,
+        "loop_mission": False,
+        "last_mission_type": "delivery" if route else "",
+        "last_mission_aborted": False,
+        "occupied": bool(route),
+        "paused": False,
+        "localization_received": True,
+        "odom_received": True,
+        "localization_is_fine": True,
+        "navigation_is_fine": True,
+        "configuration_is_fine": True,
+        "network_is_fine": True,
+        "cameras_are_fine": True,
+        "cloud_is_fine": True,
+        "error_message": "",
+    }
+    return RobotStatus.model_validate(base | changes)
+
+
+def robot(**changes: Any) -> RobotView:
+    base = RobotView(
+        state=RobotState.IDLE,
+        state_since=ago(600),
+        last_seen_at=ago(2),
+        last_index=None,
+        last_wait_s=None,
+        battery_pct=80.0,
+        battery_low_reported=False,
+        charger=POINTS["CHARGER_1"],
+    )
+    return replace(base, **changes)
+
+
+def mission(
+    state: MissionState = MissionState.IN_PROGRESS,
+    *,
+    arrived: tuple[int, ...] = (),
+    left: tuple[int, ...] = (),
+    claimed_s_ago: float = 60,
+    stop_requested: bool = False,
+    route: tuple[str, ...] = ROUTE,
+    mission_type: MissionType = MissionType.delivery,
+) -> MissionView:
+    stops = tuple(
+        StopView(seq=i, is_return=i == len(route), arrived=i in arrived, left=i in left)
+        for i in range(1, len(route) + 1)
+    )
+    return MissionView(
+        id=uuid.uuid4(),
+        type=mission_type,
+        state=state,
+        destinations=route,
+        stops=stops,
+        claimed_at=ago(claimed_s_ago),
+        stop_requested=stop_requested,
+    )
+
+
+def run(
+    prev: RobotView,
+    curr: RobotStatus | None,
+    m: MissionView | None = None,
+    rules: Rules = RULES,
+) -> tuple[RobotState, list[Any]]:
+    result = interpret(prev, curr, NOW, m, rules)
+    return result.robot_state, result.facts
+
+
+# ---------- reachability and health ----------
+
+
+@pytest.mark.parametrize(
+    ("prev", "m", "expected_state", "expected_facts"),
+    [
+        pytest.param(
+            robot(last_seen_at=ago(5)), None, RobotState.IDLE, [], id="one miss is not offline"
+        ),
+        pytest.param(
+            robot(last_seen_at=ago(20)), None, RobotState.OFFLINE, [WentOffline()], id="offline"
+        ),
+        pytest.param(
+            robot(state=RobotState.OFFLINE, state_since=ago(20), last_seen_at=ago(40)),
+            None,
+            RobotState.OFFLINE,
+            [],
+            id="still offline, reported once",
+        ),
+        pytest.param(
+            robot(state=RobotState.OFFLINE, state_since=ago(60), last_seen_at=ago(80)),
+            mission(),
+            RobotState.OFFLINE,
+            [],
+            id="offline on a mission, not yet given up",
+        ),
+        pytest.param(
+            robot(state=RobotState.OFFLINE, state_since=ago(130), last_seen_at=ago(150)),
+            mission(),
+            RobotState.OFFLINE,
+            [Aborted(AbortReason.robot_offline)],
+            id="offline past give-up: mission aborted",
+        ),
+        pytest.param(
+            robot(last_seen_at=None), None, RobotState.OFFLINE, [WentOffline()], id="never seen"
+        ),
+    ],
+)
+def test_no_answer(
+    prev: RobotView, m: MissionView | None, expected_state: RobotState, expected_facts: list[Any]
+) -> None:
+    assert run(prev, None, m) == (expected_state, expected_facts)
+
+
+def test_a_robot_that_answers_again_is_back_online() -> None:
+    prev = robot(state=RobotState.OFFLINE, last_seen_at=ago(300))
+    assert run(prev, status()) == (RobotState.IDLE, [])
+
+
+@pytest.mark.parametrize(
+    "broken", [{"navigation_is_fine": False}, {"odom_received": False}, {"error_message": "Lidar"}]
+)
+def test_a_health_problem_is_an_error_reported_once(broken: dict[str, Any]) -> None:
+    assert run(robot(), status(**broken)) == (RobotState.ERROR, [Errored()])
+    assert run(robot(state=RobotState.ERROR), status(**broken)) == (RobotState.ERROR, [])
+
+
+def test_an_error_past_give_up_aborts_the_mission() -> None:
+    prev = robot(state=RobotState.ERROR, state_since=ago(130))
+    curr = status(ROUTE, navigation_is_fine=False)
+    assert run(prev, curr, mission()) == (RobotState.ERROR, [Aborted(AbortReason.robot_error)])
+    recent = robot(state=RobotState.ERROR, state_since=ago(30))
+    assert run(recent, curr, mission()) == (RobotState.ERROR, [])
+
+
+def test_recovery_from_an_error() -> None:
+    assert run(robot(state=RobotState.ERROR), status()) == (RobotState.IDLE, [])
+
+
+# ---------- missions ----------
+
+
+@pytest.mark.parametrize("state", [MissionState.DISPATCHED, MissionState.DISPATCHING])
+def test_a_running_mission_is_confirmed(state: MissionState) -> None:
+    assert run(robot(), status(ROUTE), mission(state)) == (RobotState.DELIVERING, [Confirmed()])
+
+
+def test_arrival_at_a_stop_is_recorded_once() -> None:
+    waiting = status(ROUTE, wait_remaining_time=45.0)
+    assert run(robot(), waiting, mission()) == (RobotState.DELIVERING, [Arrived(1)])
+    assert run(robot(), waiting, mission(arrived=(1,))) == (RobotState.DELIVERING, [])
+
+
+@pytest.mark.parametrize(
+    ("last_wait", "gap_s", "scale", "outcome"),
+    [
+        pytest.param(40.0, 2, 1, StopOutcome.CONFIRMED, id="left with 38 s left: tapped"),
+        pytest.param(1.5, 2, 1, StopOutcome.TIMED_OUT, id="countdown ran out"),
+        pytest.param(2.8, 2, 1, StopOutcome.TIMED_OUT, id="0.8 s left: timed out"),
+        pytest.param(15.0, 2, 10, StopOutcome.TIMED_OUT, id="fake at x10: 15 s minus 20 s"),
+        pytest.param(40.0, 2, 10, StopOutcome.CONFIRMED, id="fake at x10: 40 s minus 20 s"),
+    ],
+)
+def test_leaving_a_stop_collected_or_timed_out_b8(
+    last_wait: float, gap_s: float, scale: float, outcome: StopOutcome
+) -> None:
+    prev = robot(last_seen_at=ago(gap_s), last_index=0, last_wait_s=last_wait)
+    rules = replace(RULES, robot_time_scale=scale)
+
+    state, facts = run(
+        prev, status(ROUTE, current_destination_index=1), mission(arrived=(1,)), rules
+    )
+
+    assert facts == [Left(1, outcome)]
+    assert state is RobotState.DELIVERING
+
+
+@pytest.mark.parametrize(
+    ("gap_s", "outcome"),
+    [(2, StopOutcome.CONFIRMED), (60, StopOutcome.TIMED_OUT)],
+    ids=["tapped before we could see it", "too long a gap to tell"],
+)
+def test_a_stop_we_never_saw_waiting(gap_s: float, outcome: StopOutcome) -> None:
+    prev = robot(last_seen_at=ago(gap_s), last_index=0, last_wait_s=0)
+    facts = run(prev, status(ROUTE, current_destination_index=1), mission())[1]
+    assert facts == [Arrived(1), Left(1, outcome)]
+
+
+def test_several_stops_passed_between_readings_are_all_recorded() -> None:
+    prev = robot(last_seen_at=ago(2), last_index=0, last_wait_s=30.0)
+    facts = run(prev, status(ROUTE, current_destination_index=2), mission(arrived=(1,)))[1]
+    assert facts == [Left(1, StopOutcome.CONFIRMED), Arrived(2), Left(2, StopOutcome.CONFIRMED)]
+
+
+def test_heading_back_is_returning() -> None:
+    curr = status(ROUTE, current_destination_index=2)
+    m = mission(arrived=(1, 2), left=(1, 2))
+    assert run(robot(), curr, m) == (RobotState.RETURNING, [])
+
+
+def test_back_at_the_return_point_the_mission_is_finished() -> None:
+    curr = status(ROUTE, current_destination_index=2, occupied=False)
+    m = mission(arrived=(1, 2), left=(1, 2))
+    assert run(robot(state=RobotState.RETURNING), curr, m) == (RobotState.IDLE, [Finished()])
+
+
+@pytest.mark.parametrize(
+    ("stop_requested", "reason"),
+    [(False, AbortReason.stopped_on_robot), (True, AbortReason.stopped_by_admin)],
+)
+def test_an_aborted_mission(stop_requested: bool, reason: AbortReason) -> None:
+    prev = robot(last_seen_at=ago(2), last_index=1, last_wait_s=0)
+    curr = status(ROUTE, current_destination_index=1, occupied=False, last_mission_aborted=True)
+    m = mission(arrived=(1,), left=(1,), stop_requested=stop_requested)
+    assert run(prev, curr, m) == (RobotState.IDLE, [Aborted(reason)])
+
+
+def test_stopped_while_we_had_not_seen_it_run() -> None:
+    m = mission(MissionState.DISPATCHED, claimed_s_ago=3, stop_requested=True)
+    assert run(robot(), status(), m) == (RobotState.IDLE, [Aborted(AbortReason.stopped_by_admin)])
+
+
+# ---------- unanswered dispatches (never resent) ----------
+
+
+@pytest.mark.parametrize(
+    ("claimed_s_ago", "curr", "expected"),
+    [
+        pytest.param(10, status(), [], id="idle robot, too early to decide"),
+        pytest.param(
+            40, status(), [Aborted(AbortReason.dispatch_failed)], id="idle past the timeout"
+        ),
+        pytest.param(
+            40,
+            status(("B2", "DEPOT")),
+            [],
+            id="busy with another mission: wait",
+        ),
+        pytest.param(40, status(ROUTE), [Confirmed()], id="it is running ours"),
+    ],
+)
+def test_a_dispatching_mission_is_resolved_from_telemetry(
+    claimed_s_ago: float, curr: RobotStatus, expected: list[Any]
+) -> None:
+    m = mission(MissionState.DISPATCHING, claimed_s_ago=claimed_s_ago)
+    assert run(robot(), curr, m)[1] == expected
+
+
+def test_a_dispatched_mission_the_robot_never_ran_is_aborted_as_unknown() -> None:
+    m = mission(MissionState.DISPATCHED, claimed_s_ago=40)
+    assert run(robot(), status(), m)[1] == [Aborted(AbortReason.unknown)]
+
+
+def test_the_previous_finished_mission_on_the_same_route_is_not_ours() -> None:
+    finished_before = status(ROUTE, current_destination_index=2, occupied=False)
+    m = mission(MissionState.DISPATCHED, claimed_s_ago=1)
+    assert run(robot(), finished_before, m) == (RobotState.IDLE, [])
+
+
+def test_a_previous_aborted_mission_on_the_same_route_is_not_ours() -> None:
+    aborted_before = status(ROUTE, occupied=False, last_mission_aborted=True)
+    m = mission(MissionState.DISPATCHED, claimed_s_ago=1)
+    assert run(robot(), aborted_before, m) == (RobotState.IDLE, [])
+
+
+def test_finished_missions_are_ignored() -> None:
+    assert run(robot(), status(), mission(MissionState.COMPLETED)) == (RobotState.IDLE, [])
+
+
+# ---------- battery and charging ----------
+
+
+def test_battery_low_is_reported_once_per_crossing() -> None:
+    low = status(battery_percentage=15.0)
+    first = interpret(robot(), low, NOW, None, RULES)
+    assert first.facts == [BatteryLowFact(15.0)] and first.battery_low_reported
+    again = interpret(robot(battery_low_reported=True), low, NOW, None, RULES)
+    assert again.facts == [] and again.battery_low_reported
+    recovered = interpret(
+        robot(battery_low_reported=True), status(battery_percentage=30), NOW, None, RULES
+    )
+    assert recovered.battery_low_reported is False
+
+
+def test_battery_low_waits_until_the_mission_is_over() -> None:
+    curr = status(ROUTE, battery_percentage=15.0)
+    assert BatteryLowFact(15.0) not in run(robot(), curr, mission())[1]
+
+
+def test_charging_at_the_charger_and_completion() -> None:
+    at_charger: dict[str, Any] = {"x": -2.5, "y": 1.2}
+    sent = robot(state=RobotState.GOING_TO_CHARGE, battery_pct=40)
+    assert run(sent, status(battery_percentage=40.5, **at_charger)) == (RobotState.CHARGING, [])
+    charging = robot(state=RobotState.CHARGING, battery_pct=99.9)
+    assert run(charging, status(battery_percentage=100, **at_charger)) == (
+        RobotState.IDLE,
+        [ChargingDone(100)],
+    )
+    docked_idle = robot(battery_pct=60)
+    assert run(docked_idle, status(battery_percentage=60.4, **at_charger))[0] is RobotState.CHARGING
+    assert run(docked_idle, status(battery_percentage=60, **at_charger))[0] is RobotState.IDLE
+
+
+def test_a_parking_mission_to_the_charger_is_going_to_charge() -> None:
+    m = mission(MissionState.DISPATCHED, route=("CHARGER_1",), mission_type=MissionType.parking)
+    curr = status(("CHARGER_1",), last_mission_type="parking")
+    assert run(robot(), curr, m) == (RobotState.GOING_TO_CHARGE, [Confirmed()])
+
+
+def test_a_mission_we_did_not_send_keeps_the_robot_busy() -> None:
+    assert run(robot(), status(("B2", "DEPOT"))) == (RobotState.DELIVERING, [])

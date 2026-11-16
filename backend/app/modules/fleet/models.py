@@ -83,6 +83,10 @@ class Robot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     charging: Mapped[bool] = mapped_column(default=False)
     health: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     last_seen_at: Mapped[datetime | None]
+    # Telemetry bookkeeping, persisted so a worker restart does not repeat or miss events.
+    state_since: Mapped[datetime | None]
+    destination_index: Mapped[int | None]  # robot's index in the last reading
+    battery_low_reported: Mapped[bool] = mapped_column(default=False, server_default="false")
 
 
 class RobotSample(Base):
@@ -132,6 +136,7 @@ class Mission(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     dispatch_claimed_at: Mapped[datetime | None]
     # No answer from the robot to execute_mission: it may be driving. Never resent.
     dispatch_uncertain: Mapped[bool] = mapped_column(default=False)
+    stop_requested_at: Mapped[datetime | None]  # an admin's stop_mission was acknowledged
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
 
