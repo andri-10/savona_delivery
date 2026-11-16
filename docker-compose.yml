@@ -61,6 +61,8 @@ services:
       ROBOT_ID: tr3-1
       ROBOT_MODEL: TR3
       DESTINATIONS_FILE: /data/campus_map.json
+      CHARGING_DESTINATION: CHARGER_1
+      TIME_SCALE: ${FAKE_ROBOT_TIME_SCALE:-10}
     ports:
       - "18081:18080"
 
@@ -70,6 +72,8 @@ services:
       ROBOT_ID: tr3-2
       ROBOT_MODEL: TR3
       DESTINATIONS_FILE: /data/campus_map.json
+      CHARGING_DESTINATION: CHARGER_2
+      TIME_SCALE: ${FAKE_ROBOT_TIME_SCALE:-10}
     ports:
       - "18082:18080"
 
@@ -79,6 +83,8 @@ services:
       ROBOT_ID: tr4-1
       ROBOT_MODEL: TR4
       DESTINATIONS_FILE: /data/campus_map.json
+      CHARGING_DESTINATION: CHARGER_3
+      TIME_SCALE: ${FAKE_ROBOT_TIME_SCALE:-10}
     ports:
       - "18083:18080"
 

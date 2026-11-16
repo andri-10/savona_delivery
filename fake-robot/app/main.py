@@ -1,87 +1,213 @@
-"""Fake Tactile robot (one process per robot).
+"""Fake Tactile robot (one process per robot): the REST API of the TR3 developer manual
+(docs/context/03-robots.md §4) on port 18080, backed by a simulation (`app/sim.py`).
 
-Phase 0 placeholder: serves `/status` with the same keys, order and types as the TR3
-developer manual's example (values are those of an idle robot), accepts `say`/`stop_mission`,
-and refuses missions (501) until the simulation is built in phase 3.
+Only the manual's endpoints exist (`execute_mission`, `stop_mission`, `status`, `say`) plus the
+Directus-shaped `GET /items/Destination` of the cloud, and `/debug/*` for tests and demos (never
+used by backend code paths). Request bodies are strict: unknown fields are refused, like
+anything else outside the manual's API.
 """
 
+import asyncio
+import contextlib
 import logging
-from typing import Any, Literal
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
-from pydantic_settings import BaseSettings
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.config import Destination, Settings, get_settings, load_destinations
+from app.sim import FakeRobot, MissionRefused
 
 logger = logging.getLogger("fake_robot")
 
 
-class Settings(BaseSettings):
-    robot_id: str = "tr3-1"
-    robot_model: Literal["TR3", "TR4"] = "TR3"
-    start_x: float = 0.0
-    start_y: float = 0.0
-    start_yaw: float = 0.0
-    battery_pct: float = 100.0
+class MissionDestination(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
-
-class Destination(BaseModel):
     x: float
     y: float
     yaw: float
-    name: str
+    name: str = Field(min_length=1)
+
+
+class ExecuteMissionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    destinations: list[MissionDestination]
+    mission_type: Literal["delivery", "clear", "parking"]
+    loop_mission: bool
+    # TODO(B1): the real field name is unknown; the fake accepts "access_code" (TR4 only).
+    access_code: str | None = Field(default=None, pattern=r"^\d{4,8}$")
 
 
 class SayIn(BaseModel):
-    message: str
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=500)
 
 
-settings = Settings()
-app = FastAPI(title=f"Fake Tactile robot {settings.robot_id} ({settings.robot_model})")
+class OfflineWindow:
+    """`/debug/offline`: the robot stops answering its API for a while (503)."""
+
+    def __init__(self) -> None:
+        self.until = 0.0
+
+    @property
+    def active(self) -> bool:
+        return time.monotonic() < self.until
 
 
-@app.get("/status")
-async def status() -> dict[str, Any]:
-    # Same keys, order and types as the manual's example response.
-    return {
-        "current_mission_destinations": [],
-        "x": settings.start_x,
-        "y": settings.start_y,
-        "yaw": settings.start_yaw,
-        "battery_percentage": settings.battery_pct,
-        "current_destination_index": 0,
-        "wait_remaining_time": 0,
-        "loop_mission": False,
-        "last_mission_type": "",
-        "last_mission_aborted": False,
-        "occupied": False,
-        "paused": False,
-        "localization_received": True,
-        "odom_received": True,
-        "localization_is_fine": True,
-        "navigation_is_fine": True,
-        "configuration_is_fine": True,
-        "network_is_fine": True,
-        "cameras_are_fine": True,
-        "cloud_is_fine": True,
-        "error_message": "",
-    }
+def create_app(settings: Settings | None = None, *, simulate: bool = True) -> FastAPI:
+    settings = settings or get_settings()
+    robot = FakeRobot.create(settings, load_destinations(settings.destinations_file))
+    offline = OfflineWindow()
 
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        task = asyncio.create_task(_simulate(robot, settings)) if simulate else None
+        yield
+        if task:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
-@app.post("/execute_mission")
-async def execute_mission() -> JSONResponse:
-    return JSONResponse(
-        status_code=501,
-        content={"detail": "Fake robot placeholder: missions are simulated from phase 3."},
+    app = FastAPI(
+        title=f"Fake Tactile robot {settings.robot_id} ({settings.robot_model})",
+        lifespan=lifespan,
     )
+    app.state.robot = robot
+    app.state.offline = offline
+
+    @app.middleware("http")
+    async def unreachable_while_offline(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if offline.active and not request.url.path.startswith("/debug"):
+            return JSONResponse(status_code=503, content={"detail": "robot offline (simulated)"})
+        return await call_next(request)
+
+    @app.exception_handler(RequestValidationError)
+    async def bad_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+        # The manual documents no error format; 400 with a short reason is enough for tests.
+        reasons = [{"loc": [str(p) for p in e["loc"]], "msg": e["msg"]} for e in exc.errors()[:3]]
+        return JSONResponse(status_code=400, content={"detail": reasons})
+
+    @app.get("/status")
+    async def status() -> dict[str, Any]:
+        return robot.status()
+
+    @app.post("/execute_mission")
+    async def execute_mission(body: ExecuteMissionIn) -> JSONResponse:
+        destinations = [Destination(**d.model_dump()) for d in body.destinations]
+        try:
+            robot.execute_mission(
+                destinations, body.mission_type, body.loop_mission, body.access_code
+            )
+        except MissionRefused as exc:
+            logger.info("[%s] execute_mission refused: %s", settings.robot_id, exc.detail)
+            return JSONResponse(status_code=exc.status, content={"detail": exc.detail})
+        logger.info(
+            "[%s] execute_mission %s: %s%s",
+            settings.robot_id,
+            body.mission_type,
+            " → ".join(d.name for d in destinations),
+            " (with access code)" if body.access_code else "",  # never the code itself
+        )
+        return JSONResponse(status_code=200, content={"result": "ok"})
+
+    @app.post("/stop_mission")
+    async def stop_mission() -> dict[str, str]:
+        robot.stop_mission()
+        logger.info("[%s] stop_mission", settings.robot_id)
+        return {"result": "ok"}
+
+    @app.post("/say")
+    async def say(body: SayIn) -> dict[str, str]:
+        logger.info("[%s] say: %s", settings.robot_id, body.message)
+        return {"result": "ok"}
+
+    @app.get("/items/Destination")
+    async def cloud_destinations() -> dict[str, list[dict[str, Any]]]:
+        """The cloud's Directus listing (read-only), so cloud-mode code can be tested."""
+        return {"data": [d.model_dump() for d in robot.known_destinations]}
+
+    if settings.debug_endpoints:
+        _add_debug_routes(app, robot, offline)
+    return app
 
 
-@app.post("/stop_mission")
-async def stop_mission() -> dict[str, str]:
-    return {"result": "ok"}
+def _add_debug_routes(app: FastAPI, robot: FakeRobot, offline: OfflineWindow) -> None:
+    @app.post("/debug/tap")
+    async def tap() -> dict[str, bool]:
+        return {"tapped": robot.tap()}
+
+    @app.post("/debug/offline")
+    async def go_offline(seconds: Annotated[float, Query(gt=0, le=3600)] = 30) -> dict[str, float]:
+        offline.until = time.monotonic() + seconds
+        return {"offline_for_s": seconds}
+
+    @app.post("/debug/online")
+    async def go_online() -> dict[str, bool]:
+        offline.until = 0.0
+        return {"online": True}
+
+    @app.post("/debug/fail")
+    async def fail(message: str = "Navigation failure (simulated)") -> dict[str, bool]:
+        robot.fail(message)
+        return {"failed": True}
+
+    @app.post("/debug/recover")
+    async def recover() -> dict[str, bool]:
+        robot.recover()
+        return {"recovered": True}
+
+    @app.post("/debug/battery")
+    async def battery(pct: Annotated[float, Query(ge=0, le=100)]) -> dict[str, float]:
+        robot.set_battery(pct)
+        return {"battery_percentage": robot.battery_percentage}
+
+    @app.post("/debug/occupied")
+    async def occupied(value: bool = True) -> dict[str, bool]:
+        """Busy without a mission from us (e.g. someone started one on the robot's screen)."""
+        robot.forced_occupied = value
+        return {"occupied": robot.busy}
+
+    @app.post("/debug/step")
+    async def step(seconds: Annotated[float, Query(gt=0, le=36000)]) -> dict[str, Any]:
+        """Advance simulated time at once (tests, demos)."""
+        _advance(robot, seconds)
+        return robot.status()
+
+    @app.post("/debug/reset")
+    async def reset() -> dict[str, bool]:
+        robot.reset()
+        offline.until = 0.0
+        return {"reset": True}
+
+    @app.get("/debug/state")
+    async def state() -> dict[str, Any]:
+        return robot.debug_state()
 
 
-@app.post("/say")
-async def say(body: SayIn) -> dict[str, str]:
-    logger.info("[%s] say: %s", settings.robot_id, body.message)
-    return {"result": "ok"}
+def _advance(robot: FakeRobot, seconds: float, chunk: float = 0.5) -> None:
+    while seconds > 0:
+        dt = min(chunk, seconds)
+        robot.step(dt)
+        seconds -= dt
+
+
+async def _simulate(robot: FakeRobot, settings: Settings) -> None:
+    last = time.monotonic()
+    while True:
+        await asyncio.sleep(settings.tick_s)
+        now = time.monotonic()
+        _advance(robot, (now - last) * settings.time_scale)
+        last = now
+
+
+app = create_app()
