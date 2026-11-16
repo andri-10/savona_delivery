@@ -103,7 +103,8 @@ class FakeRobot:
             "yaw": round(self.yaw, 4),
             "battery_percentage": self.battery_percentage,
             "current_destination_index": self.index,
-            "wait_remaining_time": round(self.wait_remaining, 2),
+            # The manual's idle example has the integer 0; a running countdown is a float.
+            "wait_remaining_time": round(self.wait_remaining, 2) if self.wait_remaining else 0,
             "loop_mission": False,
             "last_mission_type": self.last_mission_type,
             "last_mission_aborted": self.last_mission_aborted,

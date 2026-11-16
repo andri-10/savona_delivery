@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageParams
 from app.modules.fleet.models import (
+    ACTIVE_MISSION_STATES,
     Mission,
     MissionStop,
     MissionStopParcel,
@@ -111,3 +112,21 @@ async def parcels_by_stop(
     for stop_id, parcel_id in rows:
         result[stop_id].append(parcel_id)
     return result
+
+
+async def parcels_on_other_active_missions(
+    session: AsyncSession, mission_id: uuid.UUID, parcel_ids: Sequence[uuid.UUID]
+) -> set[uuid.UUID]:
+    if not parcel_ids:
+        return set()
+    rows = await session.scalars(
+        select(MissionStopParcel.parcel_id)
+        .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+        .join(Mission, Mission.id == MissionStop.mission_id)
+        .where(
+            MissionStopParcel.parcel_id.in_(parcel_ids),
+            Mission.id != mission_id,
+            Mission.state.in_(ACTIVE_MISSION_STATES),
+        )
+    )
+    return set(rows)

@@ -242,6 +242,13 @@ def test_rule3_tr3_shelves_follow_the_manual_order() -> None:
     assert [(p.code, p.stop_seq) for p in problems] == [("wrong_shelf", 1), ("wrong_shelf", 2)]
 
 
+def test_rule3_parcels_must_be_at_the_depot_and_on_no_other_mission() -> None:
+    away = ParcelFacts("p9", "c1", False, 1, loadable=False)
+    taken = ParcelFacts("p8", "c1", False, 1, on_other_active_mission=True)
+    assert "parcel_not_at_depot" in codes(TR3, tr3_plan(stop(B1, Shelf.top, away)))
+    assert "parcel_on_other_mission" in codes(TR3, tr3_plan(stop(B1, Shelf.top, taken)))
+
+
 def test_rule3_a_delivery_stop_carries_parcels() -> None:
     assert "empty_stop" in codes(TR3, tr3_plan(stop(B1, Shelf.top)))
 

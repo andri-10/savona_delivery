@@ -7,7 +7,8 @@ caller refuses the whole mission. Rules (robot-integration/reference/missions.md
 1. robot idle, online (a complete fresh status), not busy by any signal, healthy
 2. 1..min(3, open shelves) delivery stops on a TR3; a TR4 locked mission has exactly one stop;
    a TR4 open-shelf stop only when enabled (B4)
-3. parcels per shelf and weight per shelf within limits; shelves in manual order
+3. parcels per shelf and weight per shelf within limits; shelves in manual order; every parcel
+   is at the depot and on no other active mission
 4. locked parcels only in a TR4's locked compartment
 5. a locked stop serves one customer and carries an access code
 6. the last destination is the robot's return point (parking: its charging destination, and on
@@ -48,6 +49,9 @@ class ParcelFacts:
     customer_id: str | None
     requires_locked: bool
     weight_kg: float | None
+    # Physically at the depot and ready to load (AT_DEPOT, or ASSIGNED by the planner).
+    loadable: bool = True
+    on_other_active_mission: bool = False
 
 
 @dataclass(frozen=True)
@@ -208,6 +212,10 @@ def _check_delivery(
         weight = sum(p.weight_kg or 0 for p in stop.parcels)
         if weight > limits.max_shelf_kg[robot.model]:
             out.append(Problem("shelf_overweight", "Shelf weight limit exceeded", seq))
+        if any(not p.loadable for p in stop.parcels):
+            out.append(Problem("parcel_not_at_depot", "A parcel is not at the depot", seq))
+        if any(p.on_other_active_mission for p in stop.parcels):
+            out.append(Problem("parcel_on_other_mission", "A parcel is on another mission", seq))
         if stop.shelf is not Shelf.locked and any(p.requires_locked for p in stop.parcels):
             out.append(Problem("locked_parcel_on_open_shelf", "Locked parcel on a shelf", seq))
         if stop.allowed_models is None:

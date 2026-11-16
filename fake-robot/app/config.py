@@ -44,7 +44,9 @@ def load_destinations(path: str | None) -> list[Destination]:
     if not path:
         return []
     raw: Any = json.loads(Path(path).read_text(encoding="utf-8"))
-    items = raw.get("destinations", raw.get("data", [])) if isinstance(raw, dict) else raw
+    items: list[dict[str, Any]] = (
+        raw.get("destinations") or raw.get("data") or [] if isinstance(raw, dict) else raw
+    )
     return [Destination(x=d["x"], y=d["y"], yaw=d["yaw"], name=d["name"]) for d in items]
 
 

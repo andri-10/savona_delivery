@@ -47,6 +47,7 @@ from app.modules.fleet.events import MissionDispatched, MissionDispatchFailed, M
 from app.modules.fleet.models import ACTIVE_MISSION_STATES, Mission, Robot
 from app.modules.fleet.schemas import AbortReason, MissionState, MissionType, RobotState
 from app.modules.parcels import service as parcels_service
+from app.modules.parcels.schemas import ParcelState
 from app.modules.planning.validation import (
     Limits,
     MissionPlan,
@@ -59,6 +60,8 @@ from app.modules.planning.validation import (
 )
 
 logger = logging.getLogger("app.fleet.dispatch")
+
+LOADABLE = frozenset({ParcelState.AT_DEPOT, ParcelState.ASSIGNED})
 
 Outcome = Literal["dispatched", "rejected", "failed", "uncertain", "skipped"]
 
@@ -251,6 +254,21 @@ async def _has_active_mission(session: AsyncSession, robot_id: uuid.UUID) -> boo
     return found is not None
 
 
+def _parcel_facts(
+    parcel_id: uuid.UUID, load: parcels_service.LoadFacts | None, elsewhere: bool
+) -> ParcelFacts:
+    if load is None:  # gone since planning: never "fewer parcels", always a refusal
+        return ParcelFacts(str(parcel_id), None, False, None, loadable=False)
+    return ParcelFacts(
+        id=str(parcel_id),
+        customer_id=str(load.customer_id) if load.customer_id else None,
+        requires_locked=load.requires_locked,
+        weight_kg=load.weight_kg,
+        loadable=load.state in LOADABLE,
+        on_other_active_mission=elsewhere,
+    )
+
+
 async def _plan(
     session: AsyncSession, mission: Mission, robot: Robot
 ) -> tuple[MissionPlan, RobotFacts]:
@@ -266,9 +284,9 @@ async def _plan(
         session, [s.destination_id for s in stops]
     )
     parcel_ids = await repo.parcels_by_stop(session, [s.id for s in stops])
-    loads = await parcels_service.load_facts(
-        session, [p for ids in parcel_ids.values() for p in ids]
-    )
+    all_parcels = [p for ids in parcel_ids.values() for p in ids]
+    loads = await parcels_service.load_facts(session, all_parcels)
+    elsewhere = await repo.parcels_on_other_active_missions(session, mission.id, all_parcels)
 
     def point(destination_id: uuid.UUID) -> Destination:
         d = destinations[destination_id]
@@ -287,14 +305,8 @@ async def _plan(
                 allowed_models=allowed.get(s.destination_id),
                 stale=destinations[s.destination_id].stale,
                 parcels=[
-                    ParcelFacts(
-                        id=str(pid),
-                        customer_id=str(loads[pid].customer_id) if loads[pid].customer_id else None,
-                        requires_locked=loads[pid].requires_locked,
-                        weight_kg=loads[pid].weight_kg,
-                    )
+                    _parcel_facts(pid, loads.get(pid), pid in elsewhere)
                     for pid in parcel_ids.get(s.id, [])
-                    if pid in loads
                 ],
             )
             for s in stops

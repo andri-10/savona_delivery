@@ -22,9 +22,10 @@ from app.adapters.robots.base import (
 from app.core.clock import FixedClock
 from app.core.outbox import HandlerRun, OutboxEvent
 from app.modules.fleet import handlers as fleet_handlers
+from app.modules.fleet import repository as fleet_repo
 from app.modules.fleet import service as fleet_service
 from app.modules.fleet.dispatch import dispatch_mission
-from app.modules.fleet.models import Mission, Robot
+from app.modules.fleet.models import Mission, MissionStop, Robot
 from app.modules.fleet.schemas import (
     AbortReason,
     MissionState,
@@ -520,4 +521,46 @@ async def test_parking_missions_to_real_robots_wait_for_b3(
     )
 
     assert {p.code for p in result.problems} == {"charge_not_confirmed"}
+    assert gw.sent == []
+
+
+async def test_one_parcel_is_never_sent_on_two_robots(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    mission_id, _, _ = await delivery_mission(client, db_session)
+    stop = await db_session.scalar(
+        select(MissionStop).where(MissionStop.mission_id == mission_id, MissionStop.seq == 1)
+    )
+    assert stop is not None
+    (parcel_id,) = (await fleet_repo.parcels_by_stop(db_session, [stop.id]))[stop.id]
+    other = await make_robot(db_session)
+    second = await fleet_service.plan_mission(
+        db_session,
+        other,
+        MissionType.delivery,
+        [PlannedStop(stop.destination_id, Shelf.top, [parcel_id])],
+    )
+    await db_session.commit()
+    gw = FakeGateway()
+
+    assert (await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)).outcome == "dispatched"
+    result = await dispatch_mission(worker_sessions, gw, second.id, LIMITS)
+
+    assert "parcel_on_other_mission" in {p.code for p in result.problems}
+    assert len(gw.sent) == 1
+
+
+async def test_parcels_not_yet_at_the_depot_are_never_sent(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    from app.modules.parcels.models import Parcel
+
+    mission_id, _, _ = await delivery_mission(client, db_session)
+    await db_session.execute(update(Parcel).values(state="ANNOUNCED"))
+    await db_session.commit()
+    gw = FakeGateway()
+
+    result = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
+
+    assert "parcel_not_at_depot" in {p.code for p in result.problems}
     assert gw.sent == []
