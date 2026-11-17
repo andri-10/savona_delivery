@@ -58,6 +58,7 @@ class AlertCode(StrEnum):
     unmatched_recipient = "unmatched_recipient"
     retry_limit_reached = "retry_limit_reached"
     event_handler_failed = "event_handler_failed"  # a background step gave up after retries
+    mission_aborted = "mission_aborted"  # stopped or given up; its parcels went back to the depot
 
 
 class AlertOut(BaseModel):

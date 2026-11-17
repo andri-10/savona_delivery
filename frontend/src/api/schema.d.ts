@@ -1109,7 +1109,7 @@ export interface components {
          * AlertCode
          * @enum {string}
          */
-        AlertCode: "robot_offline" | "robot_error" | "battery_low" | "dispatch_failed" | "plan_rejected" | "unmatched_recipient" | "retry_limit_reached" | "event_handler_failed";
+        AlertCode: "robot_offline" | "robot_error" | "battery_low" | "dispatch_failed" | "plan_rejected" | "unmatched_recipient" | "retry_limit_reached" | "event_handler_failed" | "mission_aborted";
         /** AlertEvent */
         AlertEvent: {
             /**

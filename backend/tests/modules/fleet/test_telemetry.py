@@ -1,0 +1,487 @@
+"""Telemetry: readings → robot, mission, stops, parcels, alerts (scripted readings, no robot)."""
+
+import uuid
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.adapters.robots.base import RobotStatus
+from app.core.clock import FixedClock
+from app.modules.fleet.dispatch import dispatch_mission
+from app.modules.fleet.interpret import Rules
+from app.modules.fleet.models import Mission, MissionStop, Robot, RobotSample
+from app.modules.fleet.schemas import (
+    AbortReason,
+    MissionState,
+    RobotState,
+    StopOutcome,
+)
+from app.modules.fleet.telemetry import Telemetry, sanitize_robot_text
+from app.modules.parcels.models import Parcel
+from app.modules.parcels.schemas import ParcelState
+from app.workers.dispatcher import Dispatcher, SessionFactory
+from tests.modules.fleet.test_dispatch import LIMITS, FakeGateway, delivery_mission
+from tests.modules.fleet.test_interpret import status
+from tests.modules.notifications.helpers import drain, outbox_rows
+
+RULES = Rules(offline_after_s=15, give_up_s=120, dispatch_resolve_s=30)
+DEPOT_XY = (1.0, 2.0)
+
+
+@pytest.fixture
+def telemetry(worker_sessions: SessionFactory) -> Telemetry:
+    return Telemetry(sessions=worker_sessions, gateway=FakeGateway(), rules=RULES)
+
+
+class Run:
+    """A dispatched one-stop mission and helpers to feed readings at the test clock."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        telemetry: Telemetry,
+        clock: FixedClock,
+        mission_id: uuid.UUID,
+        robot_id: uuid.UUID,
+        route: tuple[str, ...],
+    ) -> None:
+        self.session, self.telemetry, self.clock = session, telemetry, clock
+        self.mission_id, self.robot_id, self.route = mission_id, robot_id, route
+
+    async def read(self, after_s: float = 2, **status_changes: Any) -> None:
+        self.clock.advance(timedelta(seconds=after_s))
+        await self.telemetry.apply(self.robot_id, self._status(**status_changes), self.clock.now())
+
+    async def silent(self, after_s: float) -> None:
+        self.clock.advance(timedelta(seconds=after_s))
+        await self.telemetry.apply(self.robot_id, None, self.clock.now())
+
+    def _status(self, *, on_route: bool = True, **changes: Any) -> RobotStatus:
+        points = [{"x": 0.0, "y": 0.0, "yaw": 0.0, "name": n} for n in self.route]
+        base = status(
+            occupied=on_route,
+            last_mission_type="delivery",
+            x=DEPOT_XY[0],  # tests.factories puts the robot's depot (every destination) here
+            y=DEPOT_XY[1],
+        ).model_dump()
+        base["current_mission_destinations"] = points if on_route else []
+        return RobotStatus.model_validate(base | changes)
+
+    async def mission(self) -> Mission:
+        self.session.expire_all()
+        mission = await self.session.get(Mission, self.mission_id)
+        assert mission is not None
+        return mission
+
+    async def robot(self) -> Robot:
+        self.session.expire_all()
+        robot = await self.session.get(Robot, self.robot_id)
+        assert robot is not None
+        return robot
+
+    async def stop(self, seq: int) -> MissionStop:
+        self.session.expire_all()
+        stop = await self.session.scalar(
+            select(MissionStop).where(
+                MissionStop.mission_id == self.mission_id, MissionStop.seq == seq
+            )
+        )
+        assert stop is not None
+        return stop
+
+    async def parcel_states(self) -> list[ParcelState]:
+        self.session.expire_all()
+        rows = await self.session.scalars(
+            select(Parcel.state).where(Parcel.id.in_(_stop_parcels(self.mission_id)))
+        )
+        return list(rows)
+
+
+def _stop_parcels(mission_id: uuid.UUID) -> Any:
+    from app.modules.fleet.models import MissionStopParcel
+
+    return (
+        select(MissionStopParcel.parcel_id)
+        .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+        .where(MissionStop.mission_id == mission_id)
+    )
+
+
+@pytest.fixture
+async def run(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    worker_sessions: SessionFactory,
+    telemetry: Telemetry,
+    clock: FixedClock,
+    dispatcher: Dispatcher,
+) -> Run:
+    mission_id, robot, stop_name = await delivery_mission(client, db_session)
+    robot_id = robot.id
+    result = await dispatch_mission(worker_sessions, FakeGateway(), mission_id, LIMITS)
+    assert result.outcome == "dispatched"
+    await drain(dispatcher)  # parcels OUT_FOR_DELIVERY
+    route = (stop_name, (await _return_name(db_session, mission_id)))
+    r = Run(db_session, telemetry, clock, mission_id, robot_id, route)
+    await r.read(after_s=0)  # first reading: the robot runs it
+    return r
+
+
+async def _return_name(session: AsyncSession, mission_id: uuid.UUID) -> str:
+    from app.modules.fleet.models import RobotDestination
+
+    name = await session.scalar(
+        select(RobotDestination.name)
+        .join(MissionStop, MissionStop.destination_id == RobotDestination.id)
+        .where(MissionStop.mission_id == mission_id, MissionStop.is_return.is_(True))
+    )
+    assert name is not None
+    return name
+
+
+async def alerts(session: AsyncSession) -> list[str]:
+    return [a.payload["code"] for a in await outbox_rows(session, "AdminAlertRaised")]
+
+
+# ---------- a mission from start to finish ----------
+
+
+async def test_a_collected_delivery_runs_to_completion(
+    run: Run, dispatcher: Dispatcher, db_session: AsyncSession
+) -> None:
+    assert (await run.mission()).state is MissionState.IN_PROGRESS
+    assert (await run.robot()).state is RobotState.DELIVERING
+    assert await run.parcel_states() == [ParcelState.OUT_FOR_DELIVERY]
+
+    await run.read(wait_remaining_time=50.0)  # waiting at the stop
+    assert (await run.stop(1)).arrived_at is not None
+    await run.read(wait_remaining_time=30.0)
+    await run.read(current_destination_index=1)  # left with ~28 s left: collected
+    stop = await run.stop(1)
+    assert (stop.left_at is not None, stop.outcome) == (True, StopOutcome.CONFIRMED)
+    assert (await run.robot()).state is RobotState.RETURNING
+
+    await run.read(current_destination_index=1, occupied=False)  # back home
+    await drain(dispatcher)
+
+    mission = await run.mission()
+    assert mission.state is MissionState.COMPLETED and mission.finished_at is not None
+    assert (await run.stop(2)).arrived_at is not None
+    assert (await run.robot()).state is RobotState.IDLE
+    assert await run.parcel_states() == [ParcelState.DELIVERED]
+    types = [e.type for e in await outbox_rows(db_session, "RobotLeftStop")]
+    assert types == ["RobotLeftStop"]
+
+
+async def test_a_parcel_nobody_collected_comes_back_failed_then_at_the_depot(
+    run: Run, dispatcher: Dispatcher
+) -> None:
+    await run.read(wait_remaining_time=60.0)
+    await run.read(wait_remaining_time=1.5)
+    await run.read(current_destination_index=1)  # the countdown ran out
+    assert (await run.stop(1)).outcome is StopOutcome.TIMED_OUT
+    await run.read(current_destination_index=1, occupied=False)
+    await drain(dispatcher)
+
+    assert (await run.mission()).state is MissionState.COMPLETED
+    assert await run.parcel_states() == [ParcelState.AT_DEPOT]
+
+
+# ---------- failures: parcels never stay OUT_FOR_DELIVERY ----------
+
+
+async def test_a_robot_that_goes_offline_mid_mission_is_given_up_after_the_timeout(
+    run: Run, dispatcher: Dispatcher, db_session: AsyncSession
+) -> None:
+    await run.silent(after_s=5)  # one missed poll
+    assert (await run.robot()).state is RobotState.DELIVERING
+    await run.silent(after_s=15)
+    assert (await run.robot()).state is RobotState.OFFLINE
+    await run.silent(after_s=60)
+    assert (await run.mission()).state is MissionState.IN_PROGRESS  # not yet given up
+
+    await run.silent(after_s=61)
+    await drain(dispatcher)
+
+    mission = await run.mission()
+    assert (mission.state, mission.aborted_reason) == (
+        MissionState.ABORTED,
+        AbortReason.robot_offline,
+    )
+    # Still on the robot, wherever it is: FAILED (never stuck OUT_FOR_DELIVERY, not plannable).
+    assert await run.parcel_states() == [ParcelState.FAILED]
+    assert {"robot_offline", "mission_aborted"} <= set(await alerts(db_session))
+    assert len(await outbox_rows(db_session, "RobotOffline")) == 1
+
+    await run.read(on_route=False)  # answers again, idle at its depot: parcels are back
+    await drain(dispatcher)
+    assert await run.parcel_states() == [ParcelState.AT_DEPOT]
+
+
+async def test_held_parcels_stay_failed_while_the_robot_is_away_from_its_depot(
+    run: Run, dispatcher: Dispatcher
+) -> None:
+    await run.read(occupied=False, last_mission_aborted=True, x=30.0, y=9.0)  # stopped en route
+    await run.read(on_route=False, x=30.0, y=9.0)
+    await drain(dispatcher)
+    assert await run.parcel_states() == [ParcelState.FAILED]
+
+    await run.read(on_route=False)  # someone brought it back
+    await drain(dispatcher)
+    assert await run.parcel_states() == [ParcelState.AT_DEPOT]
+
+
+async def test_a_mission_is_not_finished_before_the_robot_is_back_b8(
+    run: Run, dispatcher: Dispatcher
+) -> None:
+    await run.read(wait_remaining_time=40.0)
+    await run.read(wait_remaining_time=20.0)
+    await run.read(current_destination_index=1, occupied=False, x=20.0, y=5.0)  # last leg
+    assert (await run.mission()).state is MissionState.IN_PROGRESS
+
+    await run.read(current_destination_index=1, occupied=False)
+    assert (await run.mission()).state is MissionState.COMPLETED
+
+
+async def test_a_planned_mission_that_was_never_dispatched_releases_its_parcels(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    telemetry: Telemetry,
+    clock: FixedClock,
+    dispatcher: Dispatcher,
+) -> None:
+    from app.modules.fleet import service as fleet_service
+    from app.modules.fleet.models import RobotDestination
+    from app.modules.fleet.schemas import MissionType, Shelf
+    from tests.factories import make_building, make_robot, make_user
+    from tests.modules.notifications.helpers import parcel_at_depot
+
+    robot = await make_robot(db_session)
+    destination = await db_session.scalar(select(RobotDestination).limit(1))
+    assert destination is not None
+    customer = await make_user(db_session, building=await make_building(db_session))
+    parcel_id, _, _ = await parcel_at_depot(client, db_session, customer, code="NEVER-SENT")
+    mission = await fleet_service.plan_mission(
+        db_session,
+        robot,
+        MissionType.delivery,
+        [fleet_service.PlannedStop(destination.id, Shelf.top, [uuid.UUID(parcel_id)])],
+    )
+    await db_session.commit()
+    mission_id = mission.id
+    # its MissionPlanned dispatch step "failed" (retry=False): nothing will dispatch it
+
+    assert await telemetry.release_stale_planned() == 0  # too early
+    await db_session.execute(
+        update(Mission)
+        .where(Mission.id == mission_id)
+        .values(created_at=func.now() - timedelta(minutes=11))
+    )
+    await db_session.commit()
+    assert await telemetry.release_stale_planned() == 1
+    await drain(dispatcher)
+
+    db_session.expire_all()
+    m = await db_session.get(Mission, mission_id)
+    assert m is not None and m.aborted_reason is AbortReason.dispatch_failed
+    state = await db_session.scalar(select(Parcel.state).where(Parcel.id == uuid.UUID(parcel_id)))
+    assert state is ParcelState.AT_DEPOT
+
+
+async def test_a_robot_error_is_reported_and_the_mission_given_up_if_it_lasts(
+    run: Run, dispatcher: Dispatcher, db_session: AsyncSession
+) -> None:
+    await run.read(navigation_is_fine=False, error_message="Lidar at http://10.0.0.7:9090")
+    robot = await run.robot()
+    assert robot.state is RobotState.ERROR
+    assert robot.health is not None
+    assert robot.health["navigation_ok"] is False
+    assert "10.0.0.7" not in robot.health["error_message"]
+
+    await run.read(after_s=121, navigation_is_fine=False)
+    await drain(dispatcher)
+
+    mission = await run.mission()
+    assert (mission.state, mission.aborted_reason) == (
+        MissionState.ABORTED,
+        AbortReason.robot_error,
+    )
+    assert await run.parcel_states() == [ParcelState.FAILED]
+    assert {"robot_error", "mission_aborted"} <= set(await alerts(db_session))
+    assert len(await outbox_rows(db_session, "RobotError")) == 1
+
+
+async def test_a_mission_aborted_on_the_robot_returns_its_parcels(
+    run: Run, dispatcher: Dispatcher, db_session: AsyncSession
+) -> None:
+    await run.read(occupied=False, last_mission_aborted=True)
+    await drain(dispatcher)
+
+    mission = await run.mission()
+    assert mission.aborted_reason is AbortReason.stopped_on_robot
+    assert await run.parcel_states() == [ParcelState.FAILED]  # held until the robot is back
+    assert "mission_aborted" in await alerts(db_session)
+    timeline_note = await db_session.scalar(
+        select(func.count()).select_from(Parcel).where(Parcel.attempts == 1)
+    )
+    assert timeline_note == 1  # the attempt is counted (D18 retry limit)
+
+
+# ---------- unanswered dispatches ----------
+
+
+async def _stranded(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    worker_sessions: SessionFactory,
+    telemetry: Telemetry,
+    clock: FixedClock,
+) -> Run:
+    from app.adapters.robots.base import RobotUnavailable
+
+    mission_id, robot, stop_name = await delivery_mission(client, db_session)
+    robot_id = robot.id
+    gw = FakeGateway(execute=RobotUnavailable("no answer", maybe_sent=True))
+    assert (await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)).outcome == "uncertain"
+    route = (stop_name, await _return_name(db_session, mission_id))
+    return Run(db_session, telemetry, clock, mission_id, robot_id, route)
+
+
+async def test_a_stranded_dispatch_the_robot_never_got_is_aborted_without_resending(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    worker_sessions: SessionFactory,
+    telemetry: Telemetry,
+    clock: FixedClock,
+    dispatcher: Dispatcher,
+) -> None:
+    r = await _stranded(client, db_session, worker_sessions, telemetry, clock)
+    await r.read(after_s=10, on_route=False)
+    assert (await r.mission()).state is MissionState.DISPATCHING  # too early
+
+    await r.read(after_s=25, on_route=False)
+    await drain(dispatcher)
+
+    mission = await r.mission()
+    assert (mission.state, mission.aborted_reason) == (
+        MissionState.ABORTED,
+        AbortReason.dispatch_failed,
+    )
+    assert await r.parcel_states() == [ParcelState.AT_DEPOT]
+    assert "dispatch_failed" in await alerts(db_session)
+    assert telemetry.gateway.sent == []  # type: ignore[attr-defined]  # never resent
+
+
+async def test_a_stranded_dispatch_the_robot_is_running_is_confirmed(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    worker_sessions: SessionFactory,
+    telemetry: Telemetry,
+    clock: FixedClock,
+    dispatcher: Dispatcher,
+) -> None:
+    r = await _stranded(client, db_session, worker_sessions, telemetry, clock)
+
+    await r.read(after_s=3)  # the robot shows our route: it did get it
+    await drain(dispatcher)
+
+    mission = await r.mission()
+    assert mission.state is MissionState.IN_PROGRESS
+    assert mission.dispatch_uncertain is False and mission.started_at is not None
+    assert await r.parcel_states() == [ParcelState.OUT_FOR_DELIVERY]
+
+
+# ---------- robot without a mission ----------
+
+
+async def test_battery_low_is_reported_once_and_alerts(
+    run: Run, dispatcher: Dispatcher, db_session: AsyncSession
+) -> None:
+    await run.read(current_destination_index=1, occupied=False)  # mission done
+    await run.read(on_route=False, battery_percentage=12.0)
+    await run.read(on_route=False, battery_percentage=11.5)
+    await drain(dispatcher)
+
+    assert len(await outbox_rows(db_session, "BatteryLow")) == 1
+    assert "battery_low" in await alerts(db_session)
+    assert (await run.robot()).battery_low_reported is True
+
+
+async def test_samples_are_downsampled_and_position_events_throttled(
+    run: Run, db_session: AsyncSession
+) -> None:
+    for i in range(10):
+        await run.read(after_s=2, x=DEPOT_XY[0] + i)
+
+    samples = await db_session.scalar(
+        select(func.count()).select_from(RobotSample).where(RobotSample.robot_id == run.robot_id)
+    )
+    moved = await outbox_rows(db_session, "RobotMoved")
+    assert samples == 3  # t = 0, 10, 20 s of 22 s
+    assert len(moved) == 10  # moving every 2 s ≥ the 1 s throttle
+
+
+def test_robot_error_messages_lose_urls_and_addresses() -> None:
+    assert sanitize_robot_text("fail at http://robot:18080/x and 192.168.1.20:9090") == (
+        "fail at [redacted] and [redacted]"
+    )
+    assert "robot-7.lan" not in sanitize_robot_text("cannot reach robot-7.lan:9090")
+    assert "fe80" not in sanitize_robot_text("link fe80::1ff:fe23:4567:890a down")
+    assert "abcdef" not in sanitize_robot_text("token abcdefABCDEF0123456789abcdef rejected")
+    assert len(sanitize_robot_text("too long " * 60)) == 200
+
+
+async def test_a_parcel_held_on_another_robot_is_not_released_by_this_one(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    telemetry: Telemetry,
+    clock: FixedClock,
+    dispatcher: Dispatcher,
+) -> None:
+    """Aborted on robot A, later put on robot B and aborted there too: only B coming home
+    releases it."""
+    from app.modules.fleet.models import MissionStopParcel
+    from app.modules.fleet.schemas import MissionType
+    from tests.factories import make_building, make_robot, make_user
+    from tests.modules.notifications.helpers import parcel_at_depot
+
+    a, b = await make_robot(db_session), await make_robot(db_session)
+    a_id, b_id = a.id, b.id
+    customer = await make_user(db_session, building=await make_building(db_session))
+    parcel_id, _, _ = await parcel_at_depot(client, db_session, customer, code="HELD-ON-B")
+    pid = uuid.UUID(parcel_id)
+    for robot, minutes_ago in ((a, 30), (b, 5)):
+        m = Mission(
+            robot_id=robot.id,
+            type=MissionType.delivery,
+            state=MissionState.ABORTED,
+            created_at=clock.now() - timedelta(minutes=minutes_ago),
+            finished_at=clock.now() - timedelta(minutes=minutes_ago - 1),
+        )
+        db_session.add(m)
+        await db_session.flush()
+        stop = MissionStop(mission_id=m.id, seq=1, destination_id=robot.return_destination_id)
+        db_session.add(stop)
+        await db_session.flush()
+        db_session.add(MissionStopParcel(stop_id=stop.id, parcel_id=pid))
+    await db_session.execute(update(Parcel).where(Parcel.id == pid).values(state="FAILED"))
+    await db_session.commit()
+    home = RobotStatus.model_validate(status(x=DEPOT_XY[0], y=DEPOT_XY[1]).model_dump())
+
+    await telemetry.apply(a_id, home, clock.now())  # robot A idle at its depot
+    await drain(dispatcher)
+    db_session.expire_all()
+    assert await db_session.scalar(select(Parcel.state).where(Parcel.id == pid)) is (
+        ParcelState.FAILED
+    )
+
+    await telemetry.apply(b_id, home, clock.now())  # robot B, which has it, is back
+    await drain(dispatcher)
+    db_session.expire_all()
+    assert await db_session.scalar(select(Parcel.state).where(Parcel.id == pid)) is (
+        ParcelState.AT_DEPOT
+    )

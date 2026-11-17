@@ -184,6 +184,20 @@ def _add_debug_routes(app: FastAPI, robot: FakeRobot, offline: OfflineWindow) ->
         _advance(robot, seconds)
         return robot.status()
 
+    @app.post("/debug/auto_tap")
+    async def auto_tap(
+        probability: Annotated[float, Query(ge=0, le=1)],
+    ) -> dict[str, float]:
+        """Chance that a simulated customer taps at each stop (0 = only /debug/tap)."""
+        robot.auto_tap_probability = probability
+        return {"auto_tap_probability": probability}
+
+    @app.post("/debug/time_scale")
+    async def time_scale(value: Annotated[float, Query(ge=0, le=1000)]) -> dict[str, float]:
+        """Speed of the background clock; 0 freezes it (tests then drive time with /debug/step)."""
+        robot.time_scale = value
+        return {"time_scale": value}
+
     @app.post("/debug/reset")
     async def reset() -> dict[str, bool]:
         robot.reset()
@@ -207,7 +221,7 @@ async def _simulate(robot: FakeRobot, settings: Settings) -> None:
     while True:
         await asyncio.sleep(settings.tick_s)
         now = time.monotonic()
-        _advance(robot, (now - last) * settings.time_scale)
+        _advance(robot, (now - last) * robot.time_scale)
         last = now
 
 

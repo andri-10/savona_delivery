@@ -1,5 +1,5 @@
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -20,6 +20,7 @@ class MissionRejected:
     mission_id: uuid.UUID
     robot_id: uuid.UUID
     codes: list[str]
+    parcel_ids: list[uuid.UUID] = field(default_factory=list)
 
     def aggregate_key(self) -> str:
         return f"robot:{self.robot_id}"
@@ -27,10 +28,130 @@ class MissionRejected:
 
 @dataclass(frozen=True)
 class MissionDispatched:
-    """The robot accepted `execute_mission` (2xx)."""
+    """The robot accepted `execute_mission` (2xx), or telemetry showed it running a mission
+    whose dispatch had no answer. Parcels on board go OUT_FOR_DELIVERY."""
 
     mission_id: uuid.UUID
     robot_id: uuid.UUID
+    parcel_ids: list[uuid.UUID] = field(default_factory=list)
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class MissionConfirmed:
+    """Telemetry shows the robot running the mission (IN_PROGRESS)."""
+
+    mission_id: uuid.UUID
+    robot_id: uuid.UUID
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class RobotArrivedAtStop:
+    robot_id: uuid.UUID
+    mission_id: uuid.UUID
+    stop_seq: int  # 1-based, MissionStop.seq
+    parcel_ids: list[uuid.UUID] = field(default_factory=list)
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class RobotLeftStop:
+    """`outcome` CONFIRMED (collected) or TIMED_OUT, by the B8 heuristic in telemetry.py."""
+
+    robot_id: uuid.UUID
+    mission_id: uuid.UUID
+    stop_seq: int
+    outcome: str
+    parcel_ids: list[uuid.UUID] = field(default_factory=list)
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class MissionFinished:
+    """The robot is back at the return point. Parcels still on board failed (D18)."""
+
+    robot_id: uuid.UUID
+    mission_id: uuid.UUID
+    parcel_ids: list[uuid.UUID] = field(default_factory=list)
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class MissionAborted:
+    """Stopped, failed on the robot, given up (offline/error) or never started (dispatch)."""
+
+    robot_id: uuid.UUID
+    mission_id: uuid.UUID
+    reason: str  # AbortReason
+    parcel_ids: list[uuid.UUID] = field(default_factory=list)
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class RobotStateChanged:
+    robot_id: uuid.UUID
+    from_state: str
+    to_state: str
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class RobotMoved:
+    """Throttled position/battery update for the live map (no history: see RobotSample)."""
+
+    robot_id: uuid.UUID
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class RobotOffline:
+    robot_id: uuid.UUID
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class RobotError:
+    """A health flag went false or the robot reports an error message (kept on the robot row,
+    sanitized; not in the event)."""
+
+    robot_id: uuid.UUID
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class BatteryLow:
+    robot_id: uuid.UUID
+    battery_pct: float
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class ChargingCompleted:
+    robot_id: uuid.UUID
+    battery_pct: float
 
     def aggregate_key(self) -> str:
         return f"robot:{self.robot_id}"
@@ -43,6 +164,19 @@ class MissionDispatchFailed:
     mission_id: uuid.UUID
     robot_id: uuid.UUID
     uncertain: bool
+    parcel_ids: list[uuid.UUID] = field(default_factory=list)
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class ParcelsBackAtDepot:
+    """The robot is idle at its return point again: parcels held as FAILED after an aborted
+    mission are physically back (D18) and can be planned again."""
+
+    robot_id: uuid.UUID
+    parcel_ids: list[uuid.UUID] = field(default_factory=list)
 
     def aggregate_key(self) -> str:
         return f"robot:{self.robot_id}"

@@ -2,14 +2,15 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Query, status
+from fastapi import Depends, Query, status
 
+from app.adapters.robots.factory import RobotGatewayDep
 from app.core.api import reqs
 from app.core.db import SessionDep
 from app.core.errors import error_responses, not_implemented
 from app.core.pagination import Page, PageDep
 from app.modules.customers import service as customers_service
-from app.modules.fleet import service
+from app.modules.fleet import actions, service, views
 from app.modules.fleet.schemas import (
     DestinationKind,
     DestinationOut,
@@ -25,10 +26,11 @@ from app.modules.fleet.schemas import (
     SayIn,
     TelemetryOut,
 )
-from app.modules.identity.deps import ALL_ROLES, role_router
+from app.modules.identity.deps import ALL_ROLES, CurrentUser, require_role, role_router
 from app.modules.identity.schemas import Role
 
 robots_router = role_router(Role.admin, prefix="/admin/robots", tag="admin")
+AdminDep = Annotated[CurrentUser, Depends(require_role(Role.admin))]
 missions_router = role_router(Role.admin, prefix="/admin/missions", tag="admin")
 destinations_router = role_router(Role.admin, prefix="/admin/destinations", tag="admin")
 config_router = role_router(*ALL_ROLES, prefix="/config", tag="config")
@@ -40,8 +42,8 @@ config_router = role_router(*ALL_ROLES, prefix="/config", tag="config")
     summary="Fleet: status, battery, speed, position, mission",
     openapi_extra=reqs("AD-4"),
 )
-async def list_robots(page: PageDep) -> Page[RobotOut]:
-    raise not_implemented("3")
+async def list_robots(page: PageDep, session: SessionDep) -> Page[RobotOut]:
+    return await views.page_robots(session, page)
 
 
 @robots_router.get(
@@ -51,8 +53,8 @@ async def list_robots(page: PageDep) -> Page[RobotOut]:
     summary="Robot detail: health flags, current mission and route",
     openapi_extra=reqs("AD-3", "AD-4"),
 )
-async def get_robot(robot_id: UUID) -> RobotDetailOut:
-    raise not_implemented("3")
+async def get_robot(robot_id: UUID, session: SessionDep) -> RobotDetailOut:
+    return await views.robot_detail(session, robot_id)
 
 
 @robots_router.get(
@@ -64,10 +66,11 @@ async def get_robot(robot_id: UUID) -> RobotDetailOut:
 )
 async def get_robot_telemetry(
     robot_id: UUID,
+    session: SessionDep,
     from_: Annotated[datetime | None, Query(alias="from")] = None,
     to: datetime | None = None,
 ) -> TelemetryOut:
-    raise not_implemented("3")
+    return await views.telemetry(session, robot_id, from_, to)
 
 
 @robots_router.post(
@@ -80,8 +83,10 @@ async def get_robot_telemetry(
     "the robot acknowledged; 502 if it did not answer. Never retried automatically.",
     openapi_extra=reqs("AD-4"),
 )
-async def stop_robot(robot_id: UUID) -> RobotStopOut:
-    raise not_implemented("3")
+async def stop_robot(
+    robot_id: UUID, session: SessionDep, gateway: RobotGatewayDep, admin: AdminDep
+) -> RobotStopOut:
+    return await actions.stop_robot(session, gateway, robot_id, admin.id)
 
 
 @robots_router.post(
@@ -110,8 +115,10 @@ async def charge_robot(robot_id: UUID) -> RobotActionOut:
     summary="Make the robot speak (robot `say`); never retried automatically",
     openapi_extra=reqs("AD-4", added="Admin say action from the feature list"),
 )
-async def say_robot(robot_id: UUID, body: SayIn) -> RobotActionOut:
-    raise not_implemented("3")
+async def say_robot(
+    robot_id: UUID, body: SayIn, session: SessionDep, gateway: RobotGatewayDep, admin: AdminDep
+) -> RobotActionOut:
+    return await actions.say(session, gateway, robot_id, body.message, admin.id)
 
 
 @missions_router.get(
@@ -122,10 +129,11 @@ async def say_robot(robot_id: UUID, body: SayIn) -> RobotActionOut:
 )
 async def list_missions(
     page: PageDep,
+    session: SessionDep,
     robot_id: UUID | None = None,
     state: Annotated[list[MissionState] | None, Query()] = None,
 ) -> Page[MissionOut]:
-    raise not_implemented("3")
+    return await views.page_missions(session, page, robot_id=robot_id, states=state)
 
 
 @missions_router.get(
@@ -135,8 +143,8 @@ async def list_missions(
     summary="Mission with stops, shelves, parcels and timestamps",
     openapi_extra=reqs("AD-1", "AD-4", "AD-5"),
 )
-async def get_mission(mission_id: UUID) -> MissionDetailOut:
-    raise not_implemented("3")
+async def get_mission(mission_id: UUID, session: SessionDep) -> MissionDetailOut:
+    return await views.mission_detail(session, mission_id)
 
 
 @destinations_router.get(

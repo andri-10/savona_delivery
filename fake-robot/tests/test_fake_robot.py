@@ -399,3 +399,13 @@ async def test_wrong_json_types_are_refused_not_coerced(robot_api: Any) -> None:
     for body in (as_strings, loop_as_string):
         assert (await client.post("/execute_mission", json=body)).status_code == 400
     assert robot.missions_received == 0
+
+
+async def test_the_background_clock_can_be_frozen_and_taps_switched(robot_api: Any) -> None:
+    client, robot = robot_api
+    assert (await client.post("/debug/time_scale", params={"value": 0})).json() == {"time_scale": 0}
+    assert robot.time_scale == 0
+    await client.post("/debug/auto_tap", params={"probability": 1})
+    assert robot.auto_tap_probability == 1
+    await client.post("/debug/reset")
+    assert robot.time_scale == robot.settings.time_scale

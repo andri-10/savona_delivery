@@ -123,6 +123,16 @@ def assign(session: AsyncSession, parcel: Parcel) -> None:
     _transition(session, parcel, ParcelState.ASSIGNED)
 
 
+async def assign_all(session: AsyncSession, parcel_ids: Sequence[uuid.UUID]) -> None:
+    """Planning put these parcels on a mission (AT_DEPOT → ASSIGNED)."""
+    found = {p.id: p for p in await repo.many(session, parcel_ids)}
+    for parcel_id in parcel_ids:
+        parcel = found.get(parcel_id)
+        if parcel is None:
+            raise _not_found()
+        assign(session, parcel)
+
+
 def unassign(session: AsyncSession, parcel: Parcel) -> None:
     _transition(session, parcel, ParcelState.AT_DEPOT, "Unassigned by a new plan")
 
@@ -290,6 +300,20 @@ async def load_facts(
     return {
         p.id: LoadFacts(p.id, p.customer_id, p.requires_locked, p.weight_kg, p.state)
         for p in await repo.many(session, parcel_ids)
+    }
+
+
+async def failed_among(session: AsyncSession, parcel_ids: Sequence[uuid.UUID]) -> list[uuid.UUID]:
+    return [p.id for p in await repo.many(session, parcel_ids) if p.state is ParcelState.FAILED]
+
+
+async def customers_out_for_delivery(
+    session: AsyncSession, parcel_ids: Sequence[uuid.UUID]
+) -> set[uuid.UUID]:
+    return {
+        p.customer_id
+        for p in await repo.many(session, parcel_ids)
+        if p.state is ParcelState.OUT_FOR_DELIVERY and p.customer_id is not None
     }
 
 

@@ -129,9 +129,12 @@ async def test_invalid_robot_transitions_raise_409(db_session: AsyncSession) -> 
     robot = await make_robot(db_session, state=RobotState.CHARGING)
 
     with pytest.raises(AppError) as err:
-        fleet_service.set_robot_state(robot, RobotState.DELIVERING)
+        fleet_service.set_robot_state(db_session, robot, RobotState.DELIVERING)
     assert err.value.status == 409
-    fleet_service.set_robot_state(robot, RobotState.CHARGING)  # no-op
+    assert fleet_service.set_robot_state(db_session, robot, RobotState.CHARGING) is False
+    # What telemetry observes may take several allowed steps at once.
+    assert fleet_service.set_robot_state(db_session, robot, RobotState.DELIVERING, observed=True)
+    assert robot.state is RobotState.DELIVERING
 
 
 # ---------- planning a mission ----------

@@ -1,7 +1,9 @@
 import uuid
 from collections.abc import Sequence
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pagination import PageParams
@@ -130,3 +132,57 @@ async def parcels_on_other_active_missions(
         )
     )
     return set(rows)
+
+
+async def active_mission_id(session: AsyncSession, robot_id: uuid.UUID) -> uuid.UUID | None:
+    return await session.scalar(
+        select(Mission.id).where(
+            Mission.robot_id == robot_id, Mission.state.in_(ACTIVE_MISSION_STATES)
+        )
+    )
+
+
+async def parcel_ids_of_mission(session: AsyncSession, mission_id: uuid.UUID) -> list[uuid.UUID]:
+    rows = await session.scalars(
+        select(MissionStopParcel.parcel_id)
+        .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+        .where(MissionStop.mission_id == mission_id)
+        .order_by(MissionStop.seq)
+    )
+    return list(rows)
+
+
+async def planned_older_than(session: AsyncSession, age: timedelta) -> list[uuid.UUID]:
+    # Database time, like `created_at` itself.
+    rows = await session.scalars(
+        select(Mission.id).where(Mission.state == "PLANNED", Mission.created_at < func.now() - age)
+    )
+    return list(rows)
+
+
+async def parcels_last_aborted_on(
+    session: AsyncSession, robot_id: uuid.UUID, since: datetime
+) -> list[uuid.UUID]:
+    """Parcels whose most recent mission is an aborted mission of this robot (since `since`).
+    A parcel later put on another robot's mission is that robot's business."""
+    latest = (
+        select(
+            MissionStopParcel.parcel_id,
+            Mission.robot_id,
+            Mission.state,
+            Mission.finished_at,
+        )
+        .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+        .join(Mission, Mission.id == MissionStop.mission_id)
+        .order_by(MissionStopParcel.parcel_id, Mission.created_at.desc(), Mission.id.desc())
+        .ext(distinct_on(MissionStopParcel.parcel_id))
+        .subquery()
+    )
+    rows = await session.scalars(
+        select(latest.c.parcel_id).where(
+            latest.c.robot_id == robot_id,
+            latest.c.state == "ABORTED",
+            latest.c.finished_at >= since,
+        )
+    )
+    return list(rows)

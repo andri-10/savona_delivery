@@ -6400,7 +6400,8 @@
           "plan_rejected",
           "unmatched_recipient",
           "retry_limit_reached",
-          "event_handler_failed"
+          "event_handler_failed",
+          "mission_aborted"
         ],
         "title": "AlertCode"
       },

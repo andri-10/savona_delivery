@@ -13,6 +13,8 @@ x-backend: &backend
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-savona}:${POSTGRES_PASSWORD:-savona}@db:5432/${POSTGRES_DB:-savona}
     SMTP_HOST: mailpit
     SMTP_PORT: "1025"
+    # Telemetry must know how fast the fake robots' clocks run (ignored unless ROBOT_MODE=fake).
+    TELEMETRY_ROBOT_TIME_SCALE: ${FAKE_ROBOT_TIME_SCALE:-10}
     # Trust X-Forwarded-For only from private (docker) addresses, i.e. nginx, so login throttling
     # sees the real client IP. In production publish only nginx, not :8000.
     FORWARDED_ALLOW_IPS: "172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"

@@ -4,7 +4,8 @@ It runs right before every `execute_mission`, even when the planner already chec
 the robot's *live* status. It never fixes a plan: it returns every problem it finds, and the
 caller refuses the whole mission. Rules (robot-integration/reference/missions.md):
 
-1. robot idle, online (a complete fresh status), not busy by any signal, healthy
+1. robot idle, online (a complete fresh status), not busy by any signal, healthy, and (for a
+   delivery) standing at its return point where the parcels are loaded
 2. 1..min(3, open shelves) delivery stops on a TR3; a TR4 locked mission has exactly one stop;
    a TR4 open-shelf stop only when enabled (B4)
 3. parcels per shelf and weight per shelf within limits; shelves in manual order; every parcel
@@ -41,6 +42,7 @@ class RobotFacts:
     battery_capacity_wh: float
     return_destination: str | None
     charging_destination: str | None
+    return_point: tuple[float, float] | None = None  # where parcels are loaded
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,7 @@ class Limits:
     battery_reserve_pct: float = 20
     # B3: a parking mission to the charger is only known to work on the fake robots.
     charge_via_parking: bool = False
+    depot_radius_m: float = 1.0
     max_shelf_kg: dict[str, float] = field(default_factory=lambda: dict(MAX_SHELF_KG))
 
     @classmethod
@@ -99,6 +102,7 @@ class Limits:
             route_factor=s.validation_route_factor,
             battery_reserve_pct=s.validation_battery_reserve_pct,
             charge_via_parking=s.robot_mode == "fake" or s.tactile_charge_via_parking,
+            depot_radius_m=s.telemetry_return_radius_m,
         )
 
 
@@ -134,6 +138,13 @@ def validate_mission(
         _check_delivery(robot, plan, limits, problems)
         if status is not None:
             _check_battery(robot, status, plan, limits, problems)
+            # Parcels are loaded at the depot: a robot stopped elsewhere (or still on its way
+            # back, B8) does not start a delivery.
+            if robot.return_point is None or (
+                math.hypot(status.x - robot.return_point[0], status.y - robot.return_point[1])
+                > limits.depot_radius_m
+            ):
+                problems.append(Problem("robot_not_at_depot", "The robot is not at its depot"))
     return problems
 
 

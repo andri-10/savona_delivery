@@ -20,12 +20,13 @@ from app.adapters.robots.base import (
     RobotUnavailable,
 )
 from app.core.clock import FixedClock
+from app.core.errors import AppError
 from app.core.outbox import HandlerRun, OutboxEvent
 from app.modules.fleet import handlers as fleet_handlers
 from app.modules.fleet import repository as fleet_repo
 from app.modules.fleet import service as fleet_service
 from app.modules.fleet.dispatch import dispatch_mission
-from app.modules.fleet.models import Mission, MissionStop, Robot
+from app.modules.fleet.models import Mission, MissionStop, MissionStopParcel, Robot
 from app.modules.fleet.schemas import (
     AbortReason,
     MissionState,
@@ -42,8 +43,8 @@ from tests.modules.notifications.helpers import drain, outbox_rows, parcel_at_de
 LIMITS = Limits(charge_via_parking=True)
 IDLE = {
     "current_mission_destinations": [],
-    "x": 0.0,
-    "y": 0.0,
+    "x": 1.0,  # where tests.factories puts every destination, the robot's depot included
+    "y": 2.0,
     "yaw": 0.0,
     "battery_percentage": 90.0,
     "current_destination_index": 0,
@@ -532,13 +533,38 @@ async def test_one_parcel_is_never_sent_on_two_robots(
         select(MissionStop).where(MissionStop.mission_id == mission_id, MissionStop.seq == 1)
     )
     assert stop is not None
-    (parcel_id,) = (await fleet_repo.parcels_by_stop(db_session, [stop.id]))[stop.id]
+    (parcel_id,) = await fleet_repo.parcel_ids_of_mission(db_session, mission_id)
     other = await make_robot(db_session)
-    second = await fleet_service.plan_mission(
-        db_session,
-        other,
-        MissionType.delivery,
-        [PlannedStop(stop.destination_id, Shelf.top, [parcel_id])],
+    other_id, other_return = other.id, other.return_destination_id
+    destination_id = stop.destination_id
+    # Planning refuses a parcel that is already on a mission...
+    with pytest.raises(AppError):
+        await fleet_service.plan_mission(
+            db_session,
+            other,
+            MissionType.delivery,
+            [PlannedStop(destination_id, Shelf.top, [parcel_id])],
+        )
+    await db_session.rollback()
+    # ...and dispatch refuses it too if a second mission got there some other way.
+    second = Mission(robot_id=other_id, type=MissionType.delivery, state=MissionState.PLANNED)
+    db_session.add(second)
+    await db_session.flush()
+    second_stop = MissionStop(
+        mission_id=second.id, seq=1, destination_id=destination_id, shelf=Shelf.top
+    )
+    db_session.add(second_stop)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            MissionStopParcel(stop_id=second_stop.id, parcel_id=parcel_id),
+            MissionStop(
+                mission_id=second.id,
+                seq=2,
+                destination_id=other_return,
+                is_return=True,
+            ),
+        ]
     )
     await db_session.commit()
     gw = FakeGateway()
