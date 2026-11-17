@@ -90,6 +90,7 @@ ALERT_SEVERITY = {
     AlertCode.retry_limit_reached: "warning",
     AlertCode.event_handler_failed: "critical",
     AlertCode.mission_aborted: "warning",
+    AlertCode.planner_failed: "critical",
 }
 
 

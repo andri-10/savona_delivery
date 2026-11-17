@@ -412,20 +412,20 @@ export function energyOverview(): Schemas["EnergyOverviewOut"] {
 
 export const planningRuns: Schemas["PlanningRunDetailOut"][] = [
   {
-    id: ids.runs.latest, trigger_event: "ParcelsArrived", coalesced_triggers: 2, status: "SUCCEEDED", planner: "reference",
+    id: ids.runs.latest, trigger_event: "ParcelsArrived", coalesced_triggers: 2, status: "SUCCEEDED", dry_run: false, planner: "reference",
     started_at: at(-14), duration_ms: 132, missions_planned: 2, parcels_assigned: 3, charging_decisions: 1, error: null,
     request: { planning_time: at(-14), trigger: "ParcelsArrived", energy: { level: 3, e_min_pct: 15, e_max_pct: 95 }, robots: 3, parcels: 5 },
     response: { missions: [{ robot_id: "tr3-1", stops: 2 }, { robot_id: "tr4-1", stops: 1 }], charging: [{ robot_id: "tr3-2", action: "start" }], meta: { solver_ms: 118 } },
     validation_errors: [], mission_ids: [ids.missions.tr31, ids.missions.tr41], unassigned_parcel_ids: [P.giuliaOpen, P.sara],
   },
   {
-    id: ids.runs.skipped, trigger_event: "BatteryLow", coalesced_triggers: 1, status: "SKIPPED", planner: "reference",
+    id: ids.runs.skipped, trigger_event: "BatteryLow", coalesced_triggers: 1, status: "SKIPPED", dry_run: false, planner: "reference",
     started_at: at(-40), duration_ms: 9, missions_planned: 0, parcels_assigned: 0, charging_decisions: 0, error: null,
     request: { planning_time: at(-40), trigger: "BatteryLow", robots: 3, parcels: 0 }, response: null,
     validation_errors: [], mission_ids: [], unassigned_parcel_ids: [],
   },
   {
-    id: ids.runs.manual, trigger_event: "Manual", coalesced_triggers: 1, status: "SUCCEEDED", planner: "reference",
+    id: ids.runs.manual, trigger_event: "Manual", coalesced_triggers: 1, status: "SUCCEEDED", dry_run: false, planner: "reference",
     started_at: at(-60 * 24 - 30), duration_ms: 87, missions_planned: 1, parcels_assigned: 1, charging_decisions: 0, error: null,
     request: { planning_time: at(-60 * 24 - 30), trigger: "Manual", robots: 3, parcels: 1 }, response: { missions: [{ robot_id: "tr3-2", stops: 1 }] },
     validation_errors: [], mission_ids: [ids.missions.done], unassigned_parcel_ids: [],

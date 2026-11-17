@@ -116,3 +116,13 @@ async def counts_by_arrival(
         .group_by(Parcel.van_arrival_id)
     )
     return {aid: int(n) for aid, n in rows}
+
+
+async def at_depot(session: AsyncSession) -> list[Parcel]:
+    query = (
+        select(Parcel)
+        .where(Parcel.state == ParcelState.AT_DEPOT)
+        .order_by(Parcel.arrived_at, Parcel.id)
+        .execution_options(populate_existing=True)
+    )
+    return list(await session.scalars(query))

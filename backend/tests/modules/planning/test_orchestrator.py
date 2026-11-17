@@ -1,0 +1,677 @@
+"""Planning runs: triggers → snapshot → planner → validation → apply (no robot contacted)."""
+
+import asyncio
+import uuid
+from datetime import time, timedelta
+from typing import Any
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.adapters.planner.factory import ReferencePlanner
+from app.adapters.planner.schemas import MissionOut, PlanRequest, PlanResponse, StopOut
+from app.adapters.robots.base import Destination, MissionKind, RobotRef, RobotStatus
+from app.core.clock import FixedClock
+from app.core.config import Settings, get_settings
+from app.core.outbox import OutboxEvent
+from app.modules.customers.models import Building, TimeWindow
+from app.modules.fleet import handlers as fleet_handlers
+from app.modules.fleet.models import Mission, Robot, RobotDestination
+from app.modules.fleet.schemas import MissionState, MissionType, RobotModel, RobotState
+from app.modules.parcels.models import Parcel
+from app.modules.parcels.schemas import ParcelState
+from app.modules.planning import service
+from app.modules.planning.models import PlanningRun, PlanningTriggerRow
+from app.modules.planning.schemas import PlanningRunStatus, PlanningTrigger
+from app.seed import seed_campus
+from app.workers.dispatcher import Dispatcher, SessionFactory
+from app.workers.orchestrator import Orchestrator
+from tests.factories import make_user
+from tests.modules.notifications.helpers import drain, outbox_rows, parcel_at_depot
+
+IDLE_AT_DEPOT: dict[str, Any] = {
+    "current_mission_destinations": [],
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "battery_percentage": 90.0,
+    "current_destination_index": 0,
+    "wait_remaining_time": 0,
+    "loop_mission": False,
+    "last_mission_type": "",
+    "last_mission_aborted": False,
+    "occupied": False,
+    "paused": False,
+    "localization_received": True,
+    "odom_received": True,
+    "localization_is_fine": True,
+    "navigation_is_fine": True,
+    "configuration_is_fine": True,
+    "network_is_fine": True,
+    "cameras_are_fine": True,
+    "cloud_is_fine": True,
+    "error_message": "",
+}
+
+
+class StatusGateway:
+    """Read-only double: answers each robot's status; any command is a test failure."""
+
+    def __init__(self) -> None:
+        self.statuses: dict[str, RobotStatus | None] = {}
+        self.sent: list[str] = []
+
+    async def get_status(self, robot: RobotRef) -> RobotStatus:
+        status = self.statuses.get(robot.name, RobotStatus.model_validate(IDLE_AT_DEPOT))
+        if status is None:
+            from app.adapters.robots.base import RobotUnavailable
+
+            raise RobotUnavailable("down", maybe_sent=False)
+        return status
+
+    async def execute_mission(
+        self,
+        robot: RobotRef,
+        destinations: list[Destination],
+        mission_type: MissionKind,
+        access_code: str | None = None,
+    ) -> None:
+        self.sent.append(robot.name)
+
+    async def stop_mission(self, robot: RobotRef) -> None:
+        raise AssertionError("planning never stops robots")
+
+    async def say(self, robot: RobotRef, message: str) -> None:
+        raise AssertionError("planning never speaks")
+
+    async def list_destinations(self, robot: RobotRef) -> list[Destination]:
+        raise AssertionError("not used")
+
+
+class World:
+    def __init__(
+        self,
+        session: AsyncSession,
+        sessions: SessionFactory,
+        client: AsyncClient,
+        clock: FixedClock,
+    ) -> None:
+        self.session, self.sessions, self.client, self.clock = session, sessions, client, clock
+        self.gateway = StatusGateway()
+        self.settings: Settings = get_settings()
+
+    async def robot(self, name: str, model: str = "TR3", **kw: Any) -> uuid.UUID:
+        depot = await self._dest("DEPOT")
+        charger = await self._dest("CHARGER_1")
+        robot = Robot(
+            name=name,
+            model=RobotModel(model),
+            namespace=None,
+            base_url="http://fake-robot-1:18080",
+            open_shelves=3 if model == "TR3" else 1,
+            locked_compartments=0 if model == "TR3" else 1,
+            max_speed_mps=1.2,
+            battery_capacity_wh=576,
+            return_destination_id=depot.id,
+            charging_destination_id=charger.id,
+            state=kw.pop("state", RobotState.IDLE),
+            battery_pct=90,
+            x=0.0,
+            y=0.0,
+            **kw,
+        )
+        self.session.add(robot)
+        await self.session.commit()
+        return robot.id
+
+    async def _dest(self, name: str) -> RobotDestination:
+        d = await self.session.scalar(select(RobotDestination).where(RobotDestination.name == name))
+        assert d is not None
+        return d
+
+    async def parcel(self, building: str = "B1", **kw: Any) -> str:
+        b = await self.session.scalar(select(Building).where(Building.name.startswith(building)))
+        customer = await make_user(self.session, building=b)
+        parcel_id, _, _ = await parcel_at_depot(
+            self.client, self.session, customer, code=f"PL-{uuid.uuid4().hex[:6]}"
+        )
+        if kw:
+            await self.session.execute(
+                update(Parcel).where(Parcel.id == uuid.UUID(parcel_id)).values(**kw)
+            )
+            await self.session.commit()
+        return parcel_id
+
+    async def plan(self, planner: Any = None, **settings: Any) -> PlanningRun:
+        cfg = self.settings.model_copy(update=settings) if settings else self.settings
+        run_id = await service.run_planning(
+            self.sessions, planner or ReferencePlanner(), self.gateway, cfg
+        )
+        assert run_id is not None
+        self.session.expire_all()
+        run = await self.session.get(PlanningRun, run_id)
+        assert run is not None
+        return run
+
+    async def trigger(self, kind: PlanningTrigger = PlanningTrigger.Manual, **kw: Any) -> None:
+        await service.add_trigger(self.session, kind, **kw)
+        await self.session.commit()
+
+    async def parcel_state(self, parcel_id: str) -> ParcelState:
+        self.session.expire_all()
+        state = await self.session.scalar(
+            select(Parcel.state).where(Parcel.id == uuid.UUID(parcel_id))
+        )
+        assert state is not None
+        return state
+
+    async def missions(self) -> list[Mission]:
+        self.session.expire_all()
+        return list(await self.session.scalars(select(Mission)))
+
+
+@pytest.fixture
+async def world(
+    db_session: AsyncSession,
+    worker_sessions: SessionFactory,
+    client: AsyncClient,
+    clock: FixedClock,
+) -> World:
+    await seed_campus(db_session)
+    await db_session.commit()
+    return World(db_session, worker_sessions, client, clock)
+
+
+class Scripted:
+    """A planner that answers what the test says (to try invalid plans)."""
+
+    name = "reference"
+
+    def __init__(self, answer: Any) -> None:
+        self.answer = answer
+        self.requests: list[PlanRequest] = []
+
+    async def plan(self, request: PlanRequest) -> PlanResponse:
+        self.requests.append(request)
+        result = self.answer(request) if callable(self.answer) else self.answer
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+
+# ---------- a normal run ----------
+
+
+async def test_a_trigger_becomes_a_run_that_plans_missions(world: World) -> None:
+    robot_id = await world.robot("tr3-a")
+    p1, p2 = await world.parcel("B1"), await world.parcel("B3")
+    await world.trigger(PlanningTrigger.ParcelsArrived)
+
+    run = await world.plan()
+
+    assert run.status is PlanningRunStatus.SUCCEEDED and not run.dry_run
+    assert run.trigger_event is PlanningTrigger.ParcelsArrived
+    assert run.missions_planned == 1 and run.parcels_assigned == 2
+    assert run.request["robots"][0]["id"] == str(robot_id)
+    assert run.response is not None and run.duration_ms is not None
+    run_id, mission_ids = run.id, list(run.mission_ids)
+    (mission,) = await world.missions()
+    mission_id = mission.id
+    assert mission.state is MissionState.PLANNED and mission.planning_run_id == run_id
+    assert mission_ids == [mission_id]
+    assert {await world.parcel_state(p) for p in (p1, p2)} == {ParcelState.ASSIGNED}
+    (planned,) = await outbox_rows(world.session, "MissionPlanned")
+    assert planned.payload["mission_id"] == str(mission_id)
+    assert world.gateway.sent == []  # planning never sends: dispatch does
+
+
+async def test_planned_missions_go_out_through_the_existing_dispatch_path(
+    world: World, dispatcher: Dispatcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fleet_handlers, "gateway_provider", lambda: world.gateway)
+    await world.robot("tr3-a")
+    parcel = await world.parcel("B2")
+    await world.trigger()
+    await world.plan()
+
+    await drain(dispatcher)
+
+    (mission,) = await world.missions()
+    assert mission.state is MissionState.DISPATCHED
+    assert world.gateway.sent == ["tr3-a"]
+    assert await world.parcel_state(parcel) is ParcelState.OUT_FOR_DELIVERY
+
+
+async def test_triggers_are_coalesced_into_one_run(world: World) -> None:
+    await world.robot("tr3-a")
+    await world.parcel("B1")
+    for kind in (
+        PlanningTrigger.ParcelsArrived,
+        PlanningTrigger.RobotIdle,
+        PlanningTrigger.BatteryLow,
+        PlanningTrigger.Manual,
+        PlanningTrigger.TimeWindowUpdated,
+    ):
+        await world.trigger(kind)
+    orchestrator = Orchestrator(world.sessions, ReferencePlanner(), world.gateway, world.settings)
+
+    assert await orchestrator.step(debounce=False) is True
+    assert await orchestrator.step(debounce=False) is False  # nothing left
+
+    (run,) = list(await world.session.scalars(select(PlanningRun)))
+    assert run.coalesced_triggers == 5
+    assert await service.pending_triggers(world.session) == 0
+
+
+async def test_a_dry_run_plans_and_validates_but_creates_nothing(world: World) -> None:
+    await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    await world.trigger(dry_run=True)
+
+    run = await world.plan()
+
+    assert run.dry_run and run.status is PlanningRunStatus.SUCCEEDED
+    assert run.missions_planned == 1 and run.mission_ids == []
+    assert await world.missions() == []
+    assert await world.parcel_state(parcel) is ParcelState.AT_DEPOT
+
+
+async def test_a_real_trigger_makes_a_merged_run_real(world: World) -> None:
+    await world.robot("tr3-a")
+    await world.parcel("B1")
+    await world.trigger(dry_run=True)
+    await world.trigger(PlanningTrigger.ParcelsArrived)
+
+    assert (await world.plan()).dry_run is False
+
+
+# ---------- nothing to do ----------
+
+
+async def test_without_an_idle_robot_the_run_is_skipped_and_the_planner_not_called(
+    world: World,
+) -> None:
+    await world.robot("busy", state=RobotState.DELIVERING)
+    await world.parcel("B1")
+    await world.trigger()
+    planner = Scripted(AssertionError("must not be called"))
+
+    run = await world.plan(planner)
+
+    assert run.status is PlanningRunStatus.SKIPPED and planner.requests == []
+    assert len(run.unassigned_parcel_ids) == 1
+
+
+async def test_a_robot_away_from_its_depot_is_not_offered(world: World) -> None:
+    await world.robot("tr3-a")
+    world.gateway.statuses["tr3-a"] = RobotStatus.model_validate(
+        IDLE_AT_DEPOT | {"x": -2.5, "y": 1.2}  # still at its charger
+    )
+    await world.parcel("B1")
+    await world.trigger()
+
+    run = await world.plan()
+
+    assert run.request["robots"][0]["state"] == "charging"
+    assert run.status is PlanningRunStatus.SKIPPED
+
+
+async def test_a_robot_that_does_not_answer_is_left_out(world: World) -> None:
+    await world.robot("tr3-a")
+    world.gateway.statuses["tr3-a"] = None
+    await world.parcel("B1")
+    await world.trigger()
+
+    run = await world.plan()
+
+    assert run.request["robots"] == [] and run.status is PlanningRunStatus.SKIPPED
+
+
+# ---------- what the planner is told ----------
+
+
+async def test_only_plannable_parcels_reach_the_planner(world: World) -> None:
+    await world.robot("tr3-a")
+    ok = await world.parcel("B1")
+    worn_out = await world.parcel("B2", attempts=2)  # D18 retry limit reached
+    await world.trigger()
+
+    run = await world.plan()
+
+    ids = {p["id"] for p in run.request["parcels"]}
+    assert ok in ids and worn_out not in ids
+
+
+async def test_time_windows_are_sent_as_absolute_times_for_the_day(world: World) -> None:
+    await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    customer_id = await world.session.scalar(
+        select(Parcel.customer_id).where(Parcel.id == uuid.UUID(parcel))
+    )
+    world.session.add(
+        TimeWindow(
+            customer_id=customer_id,
+            weekday=world.clock.now().weekday(),
+            start_time=time(14, 0),
+            end_time=time(16, 0),
+        )
+    )
+    await world.session.commit()
+    await world.trigger()
+
+    run = await world.plan()
+
+    (sent,) = [p for p in run.request["parcels"] if p["id"] == parcel]
+    # 14:00-16:00 Rome on 2026-11-20 is 13:00-15:00 UTC; planning time is 09:00 UTC.
+    assert sent["time_windows"] == [
+        {"start": "2026-11-20T13:00:00Z", "end": "2026-11-20T15:00:00Z"}
+    ]
+    assert run.status is PlanningRunStatus.SKIPPED  # outside the window: nothing to plan
+    assert await world.parcel_state(parcel) is ParcelState.AT_DEPOT
+
+
+async def test_the_energy_level_and_limits_are_sent(world: World) -> None:
+    await world.robot("tr3-a")
+    await world.trigger()
+
+    run = await world.plan(energy_level=2)
+
+    assert run.request["energy"] == {"level": 2, "e_min_pct": 10, "e_max_pct": 85}
+    assert run.request["limits"]["battery_reserve_pct"] == 20
+
+
+# ---------- the plan is checked, never trusted ----------
+
+
+def _one_mission(robot_id: str, stops: list[StopOut]) -> PlanResponse:
+    return PlanResponse(
+        contract_version="0.1",
+        missions=[
+            MissionOut(robot_id=robot_id, stops=[*stops, StopOut(building="DEPOT", is_return=True)])
+        ],
+    )
+
+
+async def test_an_invalid_plan_is_rejected_and_stored_with_its_problems(world: World) -> None:
+    robot_id = await world.robot("tr3-a")
+    locked = await world.parcel("B1", requires_locked=True)
+    building = await world.session.scalar(select(Building.id).where(Building.name.startswith("B1")))
+    await world.trigger()
+    bad = _one_mission(
+        str(robot_id), [StopOut(building=str(building), shelf="top", parcel_ids=[locked])]
+    )
+
+    run = await world.plan(Scripted(bad))
+
+    assert run.status is PlanningRunStatus.REJECTED
+    assert any("locked_parcel_on_open_robot" in e for e in run.validation_errors)
+    assert all(e.startswith("tr3-a: ") for e in run.validation_errors)
+    assert await world.missions() == []
+    assert await world.parcel_state(locked) is ParcelState.AT_DEPOT
+    alerts = [a.payload["code"] for a in await outbox_rows(world.session, "AdminAlertRaised")]
+    assert "plan_rejected" in alerts
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda rid, bid, pid: _one_mission(
+            "not-a-robot", [StopOut(building=bid, shelf="top", parcel_ids=[pid])]
+        ),
+        lambda rid, bid, pid: _one_mission(
+            rid, [StopOut(building="nowhere", shelf="top", parcel_ids=[pid])]
+        ),
+        lambda rid, bid, pid: _one_mission(
+            rid, [StopOut(building=bid, shelf="top", parcel_ids=["made-up"])]
+        ),
+        lambda rid, bid, pid: _one_mission(
+            rid, [StopOut(building=bid, shelf="top", parcel_ids=[])]
+        ),
+        lambda rid, bid, pid: PlanResponse(
+            contract_version="0.1",
+            missions=[
+                MissionOut(
+                    robot_id=rid, stops=[StopOut(building=bid, shelf="top", parcel_ids=[pid])]
+                )
+            ],
+        ),
+    ],
+    ids=["unknown robot", "unknown building", "unknown parcel", "empty stop", "no return stop"],
+)
+async def test_contract_violations_are_rejected(world: World, mutate: Any) -> None:
+    robot_id = await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    building = await world.session.scalar(select(Building.id).where(Building.name.startswith("B1")))
+    await world.trigger()
+
+    run = await world.plan(Scripted(mutate(str(robot_id), str(building), parcel)))
+
+    assert run.status is PlanningRunStatus.REJECTED
+    assert any("planner_" in e for e in run.validation_errors)
+    assert await world.missions() == []
+
+
+async def test_a_parcel_planned_twice_is_accepted_once(world: World) -> None:
+    a = await world.robot("tr3-a")
+    b = await world.robot("tr3-b")
+    parcel = await world.parcel("B1")
+    building = str(
+        await world.session.scalar(select(Building.id).where(Building.name.startswith("B1")))
+    )
+    stop = StopOut(building=building, shelf="top", parcel_ids=[parcel])
+    twice = PlanResponse(
+        contract_version="0.1",
+        missions=[
+            MissionOut(robot_id=str(a), stops=[stop, StopOut(building="DEPOT", is_return=True)]),
+            MissionOut(robot_id=str(b), stops=[stop, StopOut(building="DEPOT", is_return=True)]),
+        ],
+    )
+    await world.trigger()
+
+    run = await world.plan(Scripted(twice))
+
+    assert run.missions_planned == 1
+    assert any("planner_parcel_twice" in e for e in run.validation_errors)
+
+
+async def test_locked_parcels_wait_for_access_codes(world: World) -> None:
+    await world.robot("tr4-a", "TR4")
+    locked = await world.parcel("B2", requires_locked=True)
+    await world.trigger()
+
+    run = await world.plan()
+
+    assert run.status is PlanningRunStatus.REJECTED
+    assert any("access_code_missing" in e for e in run.validation_errors)  # TODO(P4B)
+    assert await world.parcel_state(locked) is ParcelState.AT_DEPOT
+
+
+# ---------- failures and races ----------
+
+
+async def test_a_planner_error_fails_the_run_without_changing_anything(world: World) -> None:
+    await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    await world.trigger()
+
+    run = await world.plan(Scripted(RuntimeError("boom http://planner:8100 secret")))
+
+    assert run.status is PlanningRunStatus.FAILED
+    assert run.error == "planner error (RuntimeError)"  # never the exception text
+    assert await world.missions() == []
+    assert await world.parcel_state(parcel) is ParcelState.AT_DEPOT
+    alerts = [a.payload["code"] for a in await outbox_rows(world.session, "AdminAlertRaised")]
+    assert alerts == ["planner_failed"]
+
+
+async def test_a_planner_timeout_fails_the_run(world: World) -> None:
+    await world.robot("tr3-a")
+    await world.parcel("B1")
+    await world.trigger()
+
+    class Slow:
+        name = "reference"
+
+        async def plan(self, request: PlanRequest) -> PlanResponse:
+            await asyncio.sleep(5)
+            raise AssertionError("unreachable")
+
+    run = await world.plan(Slow(), planner_timeout_s=0.05)
+
+    assert run.status is PlanningRunStatus.FAILED and run.error == "planner timed out"
+    assert await world.missions() == []
+
+
+async def test_a_stale_part_of_the_plan_is_dropped(world: World) -> None:
+    robot_id = await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    await world.trigger()
+
+    class BusyMeanwhile:
+        """The robot gets busy while the planner thinks."""
+
+        name = "reference"
+
+        async def plan(self, request: PlanRequest) -> PlanResponse:
+            from app.adapters.planner import reference
+
+            await world.session.execute(
+                update(Robot).where(Robot.id == robot_id).values(state=RobotState.DELIVERING)
+            )
+            await world.session.commit()
+            return reference.plan(request)
+
+    run = await world.plan(BusyMeanwhile())
+
+    assert "tr3-a: stale_robot_busy" in run.validation_errors
+    assert await world.missions() == []
+    assert await world.parcel_state(parcel) is ParcelState.AT_DEPOT
+
+
+async def test_an_interrupted_run_is_failed_and_its_reason_queued_again(world: World) -> None:
+    world.session.add(
+        PlanningRun(
+            status=PlanningRunStatus.RUNNING,
+            trigger_event=PlanningTrigger.ParcelsArrived,
+            coalesced_triggers=1,
+            planner="reference",
+            started_at=world.clock.now(),
+            request={},
+            validation_errors=[],
+            mission_ids=[],
+            unassigned_parcel_ids=[],
+        )
+    )
+    await world.session.commit()
+
+    assert await service.recover_interrupted(world.sessions) == 1
+
+    world.session.expire_all()
+    run = await world.session.scalar(select(PlanningRun))
+    assert run is not None and run.status is PlanningRunStatus.FAILED
+    pending = list(
+        await world.session.scalars(
+            select(PlanningTriggerRow.kind).where(PlanningTriggerRow.run_id.is_(None))
+        )
+    )
+    assert pending == [PlanningTrigger.ParcelsArrived]
+
+
+# ---------- charging decisions ----------
+
+
+async def test_charging_decisions_are_recorded_but_not_sent_by_default(world: World) -> None:
+    await world.robot("tr3-a")
+    world.gateway.statuses["tr3-a"] = RobotStatus.model_validate(
+        IDLE_AT_DEPOT | {"battery_percentage": 15.0}
+    )
+    await world.trigger(PlanningTrigger.BatteryLow)
+
+    run = await world.plan()
+
+    assert run.charging_decisions == 1 and run.status is PlanningRunStatus.SUCCEEDED
+    assert run.response is not None
+    assert run.response["charging"][0]["action"] == "start"
+    assert await world.missions() == []
+
+
+async def test_with_auto_charge_a_validated_parking_mission_is_planned(world: World) -> None:
+    await world.robot("tr3-a")
+    world.gateway.statuses["tr3-a"] = RobotStatus.model_validate(
+        IDLE_AT_DEPOT | {"battery_percentage": 15.0}
+    )
+    await world.trigger(PlanningTrigger.BatteryLow)
+
+    await world.plan(planning_auto_charge=True)  # fake mode: B3 gate open
+
+    (mission,) = await world.missions()
+    assert mission.type is MissionType.parking and mission.state is MissionState.PLANNED
+
+
+async def test_auto_charge_on_real_robots_stays_closed_until_b3(world: World) -> None:
+    await world.robot("tr3-a")
+    world.gateway.statuses["tr3-a"] = RobotStatus.model_validate(
+        IDLE_AT_DEPOT | {"battery_percentage": 15.0}
+    )
+    await world.trigger(PlanningTrigger.BatteryLow)
+
+    await world.plan(planning_auto_charge=True, robot_mode="lan")
+
+    assert await world.missions() == []
+
+
+# ---------- triggers from events ----------
+
+
+async def test_domain_events_queue_planning_triggers(
+    world: World, dispatcher: Dispatcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core import outbox
+    from app.modules.fleet.events import RobotStateChanged
+    from app.modules.logistics.events import ParcelsArrived
+
+    robot_id = await world.robot("tr3-a")
+    outbox.add(world.session, ParcelsArrived(van_arrival_id=uuid.uuid4(), parcel_ids=[]))
+    outbox.add(
+        world.session, RobotStateChanged(robot_id=robot_id, from_state="ERROR", to_state="IDLE")
+    )
+    outbox.add(
+        world.session,
+        RobotStateChanged(robot_id=robot_id, from_state="IDLE", to_state="DELIVERING"),
+    )
+    await world.session.commit()
+
+    await drain(dispatcher)
+
+    kinds = list(
+        await world.session.scalars(select(PlanningTriggerRow.kind).order_by(PlanningTriggerRow.id))
+    )
+    assert PlanningTrigger.ParcelsArrived in kinds and kinds.count(PlanningTrigger.RobotIdle) == 1
+
+
+async def test_waiting_parcels_are_rescanned_periodically(world: World) -> None:
+    await world.parcel("B1")
+    orchestrator = Orchestrator(world.sessions, ReferencePlanner(), world.gateway, world.settings)
+
+    assert await orchestrator.step(debounce=False) is False  # first look: queues a rescan
+    count = await world.session.scalar(select(func.count()).select_from(PlanningTriggerRow))
+    assert count == 1
+    world.clock.advance(timedelta(minutes=1))
+    await orchestrator.step(debounce=False)  # runs it
+    await orchestrator.step(debounce=False)  # not due again yet
+    count = await world.session.scalar(select(func.count()).select_from(PlanningTriggerRow))
+    assert count == 1
+
+
+async def test_an_outbox_row_for_each_run_update(world: World) -> None:
+    await world.robot("tr3-a")
+    await world.trigger()
+    await world.plan()
+    rows = await world.session.scalar(
+        select(func.count())
+        .select_from(OutboxEvent)
+        .where(OutboxEvent.type == "PlanningRunUpdated")
+    )
+    assert rows == 2  # started, finished

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from pydantic import SecretStr
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.robots.base import Destination, RobotRef
@@ -271,3 +272,40 @@ async def plan_mission(
     await session.flush()
     outbox.add(session, MissionPlanned(mission_id=mission.id, robot_id=robot.id))
     return mission
+
+
+# ---------- KPIs ----------
+
+
+@dataclass(frozen=True)
+class MissionTimes:
+    robot_id: uuid.UUID
+    robot_name: str
+    state: MissionState
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+async def missions_started_between(
+    session: AsyncSession, start: datetime, end: datetime
+) -> list[MissionTimes]:
+    rows = await session.execute(
+        select(Mission, Robot.name)
+        .join(Robot, Robot.id == Mission.robot_id)
+        .where(Mission.started_at >= start, Mission.started_at < end)
+    )
+    return [
+        MissionTimes(m.robot_id, name, m.state, m.started_at, m.finished_at) for m, name in rows
+    ]
+
+
+async def stop_arrivals_between(
+    session: AsyncSession, start: datetime, end: datetime
+) -> list[tuple[uuid.UUID, datetime]]:
+    """(parcel id, when its robot reached the parcel's stop) for stops reached in the period."""
+    rows = await session.execute(
+        select(MissionStopParcel.parcel_id, MissionStop.arrived_at)
+        .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+        .where(MissionStop.arrived_at >= start, MissionStop.arrived_at < end)
+    )
+    return [(pid, at) for pid, at in rows if at is not None]

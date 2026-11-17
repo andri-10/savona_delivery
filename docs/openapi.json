@@ -5070,7 +5070,7 @@
           "admin"
         ],
         "summary": "Queue a manual planning run (may move robots unless dry_run)",
-        "description": "Same pipeline as event-triggered runs: every mission is validated before dispatch. `dry_run` stores the run without dispatching.",
+        "description": "Same pipeline as event-triggered runs: every mission is validated before dispatch. `dry_run` stores the run without dispatching. A queued manual trigger is merged with other pending triggers; the run is a dry run only if every merged trigger is.",
         "operationId": "admin_trigger_planning",
         "requestBody": {
           "content": {
@@ -5159,7 +5159,8 @@
         "tags": [
           "admin"
         ],
-        "summary": "KPIs over a period (default: today)",
+        "summary": "KPIs over a period (default: today, at most 31 days)",
+        "description": "Computed from our records. Not available yet (null / empty): delivery delay against time windows, charging time per EMS level (charging sessions come with P5); utilization is mission time over the period (online time is not tracked yet).",
         "operationId": "admin_get_kpis",
         "security": [
           {
@@ -6401,6 +6402,7 @@
           "unmatched_recipient",
           "retry_limit_reached",
           "event_handler_failed",
+          "planner_failed",
           "mission_aborted"
         ],
         "title": "AlertCode"
@@ -8803,6 +8805,11 @@
           "status": {
             "$ref": "#/components/schemas/PlanningRunStatus"
           },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "Planned and validated only; nothing was created"
+          },
           "planner": {
             "type": "string",
             "enum": [
@@ -8899,6 +8906,7 @@
           "trigger_event",
           "coalesced_triggers",
           "status",
+          "dry_run",
           "planner",
           "started_at",
           "duration_ms",
@@ -8949,6 +8957,11 @@
           },
           "status": {
             "$ref": "#/components/schemas/PlanningRunStatus"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "Planned and validated only; nothing was created"
           },
           "planner": {
             "type": "string",
@@ -9005,6 +9018,7 @@
           "trigger_event",
           "coalesced_triggers",
           "status",
+          "dry_run",
           "planner",
           "started_at",
           "duration_ms",
@@ -9105,6 +9119,9 @@
           "BatteryLow",
           "ChargingCompleted",
           "TimeWindowUpdated",
+          "ParcelsBackAtDepot",
+          "RobotIdle",
+          "Scheduled",
           "Manual"
         ],
         "title": "PlanningTrigger"

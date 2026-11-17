@@ -125,7 +125,9 @@ class Mission(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     robot_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("robots.id", ondelete="RESTRICT"), index=True
     )
-    planning_run_id: Mapped[uuid.UUID | None]  # FK once planning runs exist (P4)
+    planning_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("planning_runs.id", ondelete="SET NULL"), index=True
+    )
     type: Mapped[MissionType] = mapped_column(str_enum(MissionType, "mission_type"))
     state: Mapped[MissionState] = mapped_column(
         str_enum(MissionState, "mission_state"), default=MissionState.PLANNED

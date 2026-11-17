@@ -792,7 +792,7 @@ export interface paths {
         put?: never;
         /**
          * Queue a manual planning run (may move robots unless dry_run)
-         * @description Same pipeline as event-triggered runs: every mission is validated before dispatch. `dry_run` stores the run without dispatching.
+         * @description Same pipeline as event-triggered runs: every mission is validated before dispatch. `dry_run` stores the run without dispatching. A queued manual trigger is merged with other pending triggers; the run is a dry run only if every merged trigger is.
          */
         post: operations["admin_trigger_planning"];
         delete?: never;
@@ -808,7 +808,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** KPIs over a period (default: today) */
+        /**
+         * KPIs over a period (default: today, at most 31 days)
+         * @description Computed from our records. Not available yet (null / empty): delivery delay against time windows, charging time per EMS level (charging sessions come with P5); utilization is mission time over the period (online time is not tracked yet).
+         */
         get: operations["admin_get_kpis"];
         put?: never;
         post?: never;
@@ -1109,7 +1112,7 @@ export interface components {
          * AlertCode
          * @enum {string}
          */
-        AlertCode: "robot_offline" | "robot_error" | "battery_low" | "dispatch_failed" | "plan_rejected" | "unmatched_recipient" | "retry_limit_reached" | "event_handler_failed" | "mission_aborted";
+        AlertCode: "robot_offline" | "robot_error" | "battery_low" | "dispatch_failed" | "plan_rejected" | "unmatched_recipient" | "retry_limit_reached" | "event_handler_failed" | "planner_failed" | "mission_aborted";
         /** AlertEvent */
         AlertEvent: {
             /**
@@ -2090,6 +2093,11 @@ export interface components {
             coalesced_triggers: number;
             status: components["schemas"]["PlanningRunStatus"];
             /**
+             * Dry Run
+             * @description Planned and validated only; nothing was created
+             */
+            dry_run: boolean;
+            /**
              * Planner
              * @enum {string}
              */
@@ -2154,6 +2162,11 @@ export interface components {
             coalesced_triggers: number;
             status: components["schemas"]["PlanningRunStatus"];
             /**
+             * Dry Run
+             * @description Planned and validated only; nothing was created
+             */
+            dry_run: boolean;
+            /**
              * Planner
              * @enum {string}
              */
@@ -2209,7 +2222,7 @@ export interface components {
          * PlanningTrigger
          * @enum {string}
          */
-        PlanningTrigger: "ParcelsArrived" | "RobotArrivedAtStop" | "MissionFinished" | "MissionAborted" | "BatteryLow" | "ChargingCompleted" | "TimeWindowUpdated" | "Manual";
+        PlanningTrigger: "ParcelsArrived" | "RobotArrivedAtStop" | "MissionFinished" | "MissionAborted" | "BatteryLow" | "ChargingCompleted" | "TimeWindowUpdated" | "ParcelsBackAtDepot" | "RobotIdle" | "Scheduled" | "Manual";
         /** PlanningTriggerIn */
         PlanningTriggerIn: {
             /** Reason */

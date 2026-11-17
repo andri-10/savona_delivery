@@ -1,9 +1,9 @@
 """Worker process entry point: `python -m app.workers`.
 
-Runs the outbox dispatcher (P2) and the robot telemetry poller (P3, read-only towards the
-robots), and later the planning orchestrator (P4). Only one worker may be active: it holds a
-Postgres advisory lock for its whole life; a second instance waits as a standby until the lock
-is free.
+Runs the outbox dispatcher (P2), the robot telemetry poller (P3, read-only towards the robots)
+and the planning orchestrator (P4; it plans missions, the dispatcher sends them). Only one worker
+may be active: it holds a Postgres advisory lock for its whole life; a second instance waits as
+a standby until the lock is free.
 """
 
 import asyncio
@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 import asyncpg
 
 from app.adapters.notify.factory import get_notifier
+from app.adapters.planner.factory import get_planner
 from app.adapters.robots.factory import get_robot_gateway
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_sessionmaker
@@ -24,6 +25,7 @@ from app.core.pg_listen import PgListener, asyncpg_dsn
 from app.modules.fleet.telemetry import Telemetry, rules_from
 from app.workers import handlers  # noqa: F401  # registers every event handler
 from app.workers.dispatcher import Dispatcher
+from app.workers.orchestrator import Orchestrator
 
 logger = logging.getLogger("app.workers")
 
@@ -121,8 +123,10 @@ async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -
         position_event_s=settings.telemetry_position_event_seconds,
         planned_timeout_s=settings.telemetry_planned_timeout_seconds,
     )
+    orchestrator = Orchestrator(get_sessionmaker(), get_planner(), get_robot_gateway(), settings)
     try:
         await asyncio.gather(
+            supervise("orchestrator", lambda: orchestrator.run(stop), stop),
             supervise(
                 "telemetry", lambda: telemetry.run(stop, settings.telemetry_poll_seconds), stop
             ),

@@ -112,7 +112,7 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | GET | `/admin/planning/runs` | Planning runs, newest first | bearer | 200 | 401, 403, 422 | AD-5 |
 | GET | `/admin/planning/runs/{run_id}` | Run with planner request/response, validation errors and missions | bearer | 200 | 401, 403, 404, 422 | AD-5 |
 | POST | `/admin/planning/trigger` | Queue a manual planning run (may move robots unless dry_run) | bearer | 202 | 401, 403, 422 | AD-5 |
-| GET | `/admin/planning/kpis` | KPIs over a period (default: today) | bearer | 200 | 401, 403, 422 | AD-5 |
+| GET | `/admin/planning/kpis` | KPIs over a period (default: today, at most 31 days) | bearer | 200 | 401, 403, 422 | AD-5 |
 | GET | `/admin/stream` | SSE: parcels, robots, missions, planning runs and alerts | stream token | 200 | 401, 403, 422 | AD-1, AD-4, AD-5 |
 
 ## System

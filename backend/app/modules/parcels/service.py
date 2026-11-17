@@ -10,8 +10,9 @@ Every state entered is recorded in the timeline and emitted as `ParcelStateChang
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import outbox
@@ -307,6 +308,24 @@ async def failed_among(session: AsyncSession, parcel_ids: Sequence[uuid.UUID]) -
     return [p.id for p in await repo.many(session, parcel_ids) if p.state is ParcelState.FAILED]
 
 
+@dataclass(frozen=True)
+class PlannableParcel:
+    id: uuid.UUID
+    customer_id: uuid.UUID
+    requires_locked: bool
+    weight_kg: float
+    arrived_at: datetime
+
+
+async def plannable(session: AsyncSession, retry_limit: int) -> list[PlannableParcel]:
+    """At the depot, linked to a customer, below the failed-attempt limit (D18)."""
+    return [
+        PlannableParcel(p.id, p.customer_id, p.requires_locked, p.weight_kg, p.arrived_at)
+        for p in await repo.at_depot(session)
+        if p.customer_id is not None and p.attempts < retry_limit and p.arrived_at is not None
+    ]
+
+
 async def customers_out_for_delivery(
     session: AsyncSession, parcel_ids: Sequence[uuid.UUID]
 ) -> set[uuid.UUID]:
@@ -433,3 +452,48 @@ async def counts_by_arrival(
     session: AsyncSession, arrival_ids: Sequence[uuid.UUID]
 ) -> dict[uuid.UUID, int]:
     return await repo.counts_by_arrival(session, arrival_ids)
+
+
+# ---------- KPIs ----------
+
+
+@dataclass(frozen=True)
+class ParcelKpis:
+    arrived: int
+    delivered: int
+    failed_attempts: int
+
+
+async def kpi_counts(session: AsyncSession, start: datetime, end: datetime) -> ParcelKpis:
+    """Parcels that reached the depot in [start, end), how many of them are delivered, and
+    failed delivery attempts (FAILED transitions) in the period."""
+    arrived_q = select(Parcel).where(Parcel.arrived_at >= start, Parcel.arrived_at < end)
+    arrived = int(await session.scalar(select(func.count()).select_from(arrived_q.subquery())) or 0)
+    delivered = int(
+        await session.scalar(
+            select(func.count()).select_from(
+                arrived_q.where(Parcel.state == ParcelState.DELIVERED).subquery()
+            )
+        )
+        or 0
+    )
+    failed = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(ParcelEvent)
+            .where(
+                ParcelEvent.state == ParcelState.FAILED,
+                ParcelEvent.at >= start,
+                ParcelEvent.at < end,
+            )
+        )
+        or 0
+    )
+    return ParcelKpis(arrived=arrived, delivered=delivered, failed_attempts=failed)
+
+
+async def arrival_facts(
+    session: AsyncSession, parcel_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[datetime | None, bool]]:
+    """parcel id → (arrived at the depot, requires a locked compartment)."""
+    return {p.id: (p.arrived_at, p.requires_locked) for p in await repo.many(session, parcel_ids)}
