@@ -39,6 +39,7 @@ docker-compose.yml
 | Types | `cd backend && uv run mypy app` |
 | Frontend dev | `cd frontend && pnpm dev` (http://localhost:5173, proxies `/api` → :8000) |
 | Export API contract | `cd backend && uv run python -m app.export_openapi` → `docs/openapi.json` + `docs/api-contract.md` (`--check` in CI) |
+| Export planner contract | `cd backend && uv run python -m app.adapters.planner.export_schema` → `docs/planner-contract.schema.json` + `docs/planner-contract.example.json` (`--check` in CI; send both to the planner's author, B2) |
 | Regenerate API client | `cd frontend && pnpm gen:api:file` (from `docs/openapi.json`) or `pnpm gen:api` (from the running API on :8000) |
 | Frontend on mock data | `cd frontend && pnpm dev:mock` (MSW serves every endpoint from `src/test/mocks/`, no backend needed) |
 | Frontend checks | `cd frontend && pnpm lint && pnpm typecheck && pnpm test --run` |

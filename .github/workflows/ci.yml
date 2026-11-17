@@ -111,6 +111,9 @@ jobs:
       - name: docs/openapi.json and docs/api-contract.md match the code
         working-directory: backend
         run: uv run python -m app.export_openapi --check
+      - name: docs/planner-contract.schema.json and its example match the code
+        working-directory: backend
+        run: uv run python -m app.adapters.planner.export_schema --check
       - name: Generated TypeScript client matches docs/openapi.json
         run: |
           (cd frontend && pnpm gen:api:file)

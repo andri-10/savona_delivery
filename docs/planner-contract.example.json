@@ -1,0 +1,282 @@
+{
+  "request": {
+    "contract_version": "0.1",
+    "planning_time": "2026-11-20T10:00:00Z",
+    "triggers": [
+      "ParcelsArrived"
+    ],
+    "energy": {
+      "level": 4,
+      "e_min_pct": 20.0,
+      "e_max_pct": 100.0
+    },
+    "limits": {
+      "parcels_per_shelf": 1,
+      "route_factor": 1.3,
+      "stop_wait_s": 120.0,
+      "battery_reserve_pct": 20.0
+    },
+    "depot": {
+      "destination": "DEPOT",
+      "x": 0.0,
+      "y": 0.0
+    },
+    "robots": [
+      {
+        "id": "tr3-1",
+        "name": "tr3-1",
+        "model": "TR3",
+        "state": "idle",
+        "battery_pct": 90.0,
+        "battery_capacity_wh": 576.0,
+        "open_shelves": 3,
+        "locked_compartments": 0,
+        "max_shelf_kg": 10.0,
+        "speed_mps": 0.8,
+        "consumption_moving_wh_min": 1.4,
+        "consumption_waiting_wh_min": 1.0,
+        "charging_power_w": 512.0,
+        "return_destination": "DEPOT",
+        "x": 0.0,
+        "y": 0.0
+      },
+      {
+        "id": "tr3-2",
+        "name": "tr3-2",
+        "model": "TR3",
+        "state": "idle",
+        "battery_pct": 70.0,
+        "battery_capacity_wh": 576.0,
+        "open_shelves": 3,
+        "locked_compartments": 0,
+        "max_shelf_kg": 10.0,
+        "speed_mps": 0.8,
+        "consumption_moving_wh_min": 1.4,
+        "consumption_waiting_wh_min": 1.0,
+        "charging_power_w": 512.0,
+        "return_destination": "DEPOT",
+        "x": 0.0,
+        "y": 0.0
+      },
+      {
+        "id": "tr4-1",
+        "name": "tr4-1",
+        "model": "TR4",
+        "state": "idle",
+        "battery_pct": 15.0,
+        "battery_capacity_wh": 576.0,
+        "open_shelves": 0,
+        "locked_compartments": 1,
+        "max_shelf_kg": 30.0,
+        "speed_mps": 0.8,
+        "consumption_moving_wh_min": 1.4,
+        "consumption_waiting_wh_min": 1.0,
+        "charging_power_w": 512.0,
+        "return_destination": "DEPOT",
+        "x": 0.0,
+        "y": 0.0
+      }
+    ],
+    "parcels": [
+      {
+        "id": "p-1",
+        "customer_id": "c-p-1",
+        "building": "B1",
+        "requires_locked": false,
+        "weight_kg": 2.0,
+        "arrived_at": "2026-11-20T09:10:00Z",
+        "time_windows": [
+          {
+            "start": "2026-11-20T09:00:00Z",
+            "end": "2026-11-20T11:00:00Z"
+          }
+        ]
+      },
+      {
+        "id": "p-2",
+        "customer_id": "c-p-2",
+        "building": "B2",
+        "requires_locked": false,
+        "weight_kg": 2.0,
+        "arrived_at": "2026-11-20T09:20:00Z",
+        "time_windows": []
+      },
+      {
+        "id": "p-3",
+        "customer_id": "c-p-3",
+        "building": "B3",
+        "requires_locked": false,
+        "weight_kg": 2.0,
+        "arrived_at": "2026-11-20T09:30:00Z",
+        "time_windows": []
+      },
+      {
+        "id": "p-4",
+        "customer_id": "c-p-4",
+        "building": "B4",
+        "requires_locked": false,
+        "weight_kg": 2.0,
+        "arrived_at": "2026-11-20T09:40:00Z",
+        "time_windows": []
+      },
+      {
+        "id": "p-5",
+        "customer_id": "c-p-5",
+        "building": "B5",
+        "requires_locked": false,
+        "weight_kg": 2.0,
+        "arrived_at": "2026-11-20T09:50:00Z",
+        "time_windows": [
+          {
+            "start": "2026-11-20T13:00:00Z",
+            "end": "2026-11-20T15:00:00Z"
+          }
+        ]
+      },
+      {
+        "id": "p-6",
+        "customer_id": "c-p-6",
+        "building": "B2",
+        "requires_locked": true,
+        "weight_kg": 2.0,
+        "arrived_at": "2026-11-20T09:55:00Z",
+        "time_windows": []
+      }
+    ],
+    "buildings": [
+      {
+        "id": "B1",
+        "name": "B1 - Lecture halls",
+        "destination": "B1_ENTRANCE",
+        "x": 38.2,
+        "y": 10.4,
+        "allowed_models": [
+          "TR3",
+          "TR4"
+        ]
+      },
+      {
+        "id": "B2",
+        "name": "B2 - Library",
+        "destination": "B2_ENTRANCE",
+        "x": 70.5,
+        "y": 28.9,
+        "allowed_models": [
+          "TR3",
+          "TR4"
+        ]
+      },
+      {
+        "id": "B3",
+        "name": "B3 - Laboratories",
+        "destination": "B3_ENTRANCE",
+        "x": 93.1,
+        "y": 16.0,
+        "allowed_models": [
+          "TR3",
+          "TR4"
+        ]
+      },
+      {
+        "id": "B4",
+        "name": "B4 - Residence hall",
+        "destination": "B4_ENTRANCE",
+        "x": 58.7,
+        "y": 61.3,
+        "allowed_models": [
+          "TR3",
+          "TR4"
+        ]
+      },
+      {
+        "id": "B5",
+        "name": "B5 - Administration",
+        "destination": "B5_SIDE_DOOR",
+        "x": 17.0,
+        "y": 47.5,
+        "allowed_models": [
+          "TR3",
+          "TR4"
+        ]
+      }
+    ],
+    "distances_m": null
+  },
+  "response": {
+    "contract_version": "0.1",
+    "missions": [
+      {
+        "robot_id": "tr3-1",
+        "stops": [
+          {
+            "building": "B3",
+            "shelf": "top",
+            "parcel_ids": [
+              "p-3"
+            ],
+            "is_return": false
+          },
+          {
+            "building": "B2",
+            "shelf": "middle",
+            "parcel_ids": [
+              "p-2"
+            ],
+            "is_return": false
+          },
+          {
+            "building": "B4",
+            "shelf": "bottom",
+            "parcel_ids": [
+              "p-4"
+            ],
+            "is_return": false
+          },
+          {
+            "building": "DEPOT",
+            "shelf": null,
+            "parcel_ids": [],
+            "is_return": true
+          }
+        ],
+        "est_duration_s": 749.7,
+        "est_energy_wh": 15.09
+      },
+      {
+        "robot_id": "tr3-2",
+        "stops": [
+          {
+            "building": "B1",
+            "shelf": "top",
+            "parcel_ids": [
+              "p-1"
+            ],
+            "is_return": false
+          },
+          {
+            "building": "DEPOT",
+            "shelf": null,
+            "parcel_ids": [],
+            "is_return": true
+          }
+        ],
+        "est_duration_s": 248.7,
+        "est_energy_wh": 5.0
+      }
+    ],
+    "charging": [
+      {
+        "robot_id": "tr4-1",
+        "action": "start",
+        "target_pct": 100.0
+      }
+    ],
+    "unassigned_parcel_ids": [
+      "p-5",
+      "p-6"
+    ],
+    "meta": {
+      "planner": "reference"
+    }
+  }
+}
