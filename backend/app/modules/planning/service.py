@@ -809,3 +809,17 @@ async def parcels_waiting(session: AsyncSession, settings: Settings) -> bool:
 
 def rescan_due(last: datetime | None, settings: Settings) -> bool:
     return last is None or clock.now() - last >= timedelta(minutes=settings.planning_rescan_minutes)
+
+
+async def next_settled_at(session: AsyncSession, settings: Settings) -> datetime | None:
+    """When the next robot that is idle but still settling becomes eligible for planning (the
+    trigger that made it idle has been consumed by then, so the orchestrator must wake itself)."""
+    settle = timedelta(seconds=settings.planning_idle_settle_seconds)
+    soonest: datetime | None = None
+    for robot in await fleet_repo.list_robots(session):
+        if robot.state is not RobotState.IDLE or robot.on_hold or robot.state_since is None:
+            continue
+        ready_at = robot.state_since + settle
+        if ready_at > clock.now() and (soonest is None or ready_at < soonest):
+            soonest = ready_at
+    return soonest

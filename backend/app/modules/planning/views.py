@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import clock
 from app.core.config import Settings
-from app.core.errors import AppError
+from app.core.errors import AppError, require_aware
 from app.core.pagination import Page, PageParams
 from app.modules.fleet import service as fleet_service
 from app.modules.fleet.schemas import MissionState
@@ -111,6 +111,7 @@ async def status(session: AsyncSession, settings: Settings) -> PlanningStatusOut
 def _period(
     start: datetime | None, end: datetime | None, settings: Settings
 ) -> tuple[datetime, datetime]:
+    require_aware(start, end)
     if start is None:
         tz = ZoneInfo(settings.app_timezone)
         today = clock.now().astimezone(tz).date()

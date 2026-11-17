@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import clock
-from app.core.errors import AppError
+from app.core.errors import AppError, require_aware
 from app.core.pagination import Page, PageParams
 from app.modules.customers import service as customers_service
 from app.modules.fleet import repository as repo
@@ -152,6 +152,7 @@ async def telemetry(
 ) -> TelemetryOut:
     if await repo.get_robot(session, robot_id) is None:
         raise robot_not_found()
+    require_aware(start, end)
     end = end or clock.now()
     start = start or end - timedelta(hours=1)
     if start >= end:

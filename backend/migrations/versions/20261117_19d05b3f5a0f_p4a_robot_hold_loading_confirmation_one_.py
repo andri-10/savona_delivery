@@ -23,10 +23,11 @@ def upgrade() -> None:
     op.add_column("missions", sa.Column("loaded_at", sa.DateTime(timezone=True), nullable=True))
     # Missions stacked before this rule (several open per robot): keep the newest PLANNED one
     # only if nothing is in flight, abort the rest (they were never sent).
+    # (their parcels were ASSIGNED and never left the depot: back to AT_DEPOT)
     op.execute(
         """
-        UPDATE missions SET state = 'ABORTED', aborted_reason = 'unknown', finished_at = now()
-        WHERE state = 'PLANNED' AND id IN (
+        CREATE TEMP TABLE _stacked ON COMMIT DROP AS
+        SELECT id FROM missions WHERE state = 'PLANNED' AND id IN (
             SELECT id FROM (
                 SELECT id, robot_id,
                        row_number() OVER (PARTITION BY robot_id ORDER BY created_at DESC) AS n,
@@ -37,6 +38,19 @@ def upgrade() -> None:
                        ) AS busy
                 FROM missions m WHERE state = 'PLANNED'
             ) ranked WHERE busy OR n > 1
+        )
+        """
+    )
+    op.execute(
+        "UPDATE missions SET state = 'ABORTED', aborted_reason = 'unknown', finished_at = now() "
+        "WHERE id IN (SELECT id FROM _stacked)"
+    )
+    op.execute(
+        """
+        UPDATE parcels SET state = 'AT_DEPOT' WHERE state = 'ASSIGNED' AND id IN (
+            SELECT msp.parcel_id FROM mission_stop_parcels msp
+            JOIN mission_stops s ON s.id = msp.stop_id
+            WHERE s.mission_id IN (SELECT id FROM _stacked)
         )
         """
     )

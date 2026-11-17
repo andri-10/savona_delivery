@@ -1,6 +1,7 @@
 """Uniform error format `{code, message, details}` (D15)."""
 
 import logging
+from datetime import datetime
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -124,3 +125,12 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
     app.add_exception_handler(Exception, _unhandled_error_handler)
+
+
+def require_aware(*values: "datetime | None") -> None:
+    """Query times must carry a UTC offset: a bare `2026-11-20T10:00` is ambiguous (campus local
+    or UTC?) and cannot be compared with the server's aware clock."""
+    if any(v is not None and v.tzinfo is None for v in values):
+        raise AppError(
+            "invalid_datetime", "Times need a UTC offset, e.g. 2026-11-20T10:00:00Z", 422
+        )

@@ -35,6 +35,7 @@ class Orchestrator:
         self._gateway = gateway
         self._settings = settings
         self._last_rescan: datetime | None = None
+        self._settled_at: datetime | None = None  # a settling robot becomes eligible then
 
     async def run(self, stop: asyncio.Event) -> None:
         recovered = await service.recover_interrupted(self._sessions)
@@ -51,6 +52,7 @@ class Orchestrator:
         async with self._sessions() as session:
             pending = await service.pending_triggers(session)
         if not pending:
+            await self._maybe_wake_for_settled_robot()
             await self._maybe_rescan()
             return False
         if debounce:
@@ -58,7 +60,17 @@ class Orchestrator:
         run_id = await service.run_planning(
             self._sessions, self._planner, self._gateway, self._settings
         )
+        async with self._sessions() as session:
+            self._settled_at = await service.next_settled_at(session, self._settings)
         return run_id is not None
+
+    async def _maybe_wake_for_settled_robot(self) -> None:
+        """A run skipped a robot that had only just become idle: plan again once it settled."""
+        if self._settled_at is None or clock.now() < self._settled_at:
+            return
+        self._settled_at = None
+        async with self._sessions() as session, session.begin():
+            await service.add_trigger(session, PlanningTrigger.RobotIdle)
 
     async def _maybe_rescan(self) -> None:
         if not service.rescan_due(self._last_rescan, self._settings):

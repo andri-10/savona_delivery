@@ -167,3 +167,17 @@ async def test_kpis_default_to_today_and_refuse_long_ranges(
         f"{PLANNING}/kpis", headers=admin, params={"from": "2026-01-01T00:00:00Z"}
     )
     assert too_long.status_code == 422
+
+
+@pytest.mark.parametrize("path", ["/api/v1/admin/planning/kpis", "TELEMETRY"])
+async def test_times_without_an_offset_are_refused_not_a_500(
+    client: AsyncClient, db_session: AsyncSession, admin: dict[str, str], path: str
+) -> None:
+    from tests.factories import make_robot
+
+    if path == "TELEMETRY":
+        path = f"/api/v1/admin/robots/{(await make_robot(db_session)).id}/telemetry"
+
+    res = await client.get(path, headers=admin, params={"from": "2026-11-17T00:00:00"})
+
+    assert res.status_code == 422 and res.json()["code"] == "invalid_datetime"

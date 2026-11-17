@@ -848,3 +848,24 @@ async def test_a_robot_given_a_mission_is_not_also_sent_to_charge(world: World) 
 
     (mission,) = await world.missions()
     assert mission.type is MissionType.delivery
+
+
+async def test_a_robot_still_settling_is_planned_as_soon_as_it_has_settled(world: World) -> None:
+    """The trigger that made it idle is used up by the run that skipped it: the orchestrator
+    must come back by itself, not wait for the periodic rescan."""
+    await world.robot("tr3-a", state_since=world.clock.now() - timedelta(seconds=5))
+    await world.parcel("B1")
+    await world.trigger(PlanningTrigger.RobotIdle)
+    cfg = world.settings.model_copy(update={"planning_idle_settle_seconds": 20})
+    orchestrator = Orchestrator(world.sessions, ReferencePlanner(), world.gateway, cfg)
+    orchestrator._last_rescan = world.clock.now()  # no rescan in this test
+
+    assert await orchestrator.step(debounce=False) is True  # skipped: still settling
+    assert await world.missions() == []
+    world.clock.advance(timedelta(seconds=10))
+    assert await orchestrator.step(debounce=False) is False  # not yet
+    world.clock.advance(timedelta(seconds=6))
+    assert await orchestrator.step(debounce=False) is False  # wakes itself: queues a trigger
+    assert await orchestrator.step(debounce=False) is True
+
+    assert len(await world.missions()) == 1
