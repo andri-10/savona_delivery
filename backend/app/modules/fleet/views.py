@@ -70,6 +70,8 @@ def _robot_out(robot: Robot, mission: Mission | None) -> RobotOut:
         locked_compartments=robot.locked_compartments,
         current_mission_id=mission.id if mission else None,
         last_seen_at=robot.last_seen_at,
+        on_hold=robot.on_hold,
+        hold_reason=robot.hold_reason,
     )
 
 
@@ -227,6 +229,7 @@ async def _mission_outs(session: AsyncSession, missions: Sequence[Mission]) -> l
             stop_count=int(stop_counts.get(m.id, 0)),
             parcel_count=int(parcel_counts.get(m.id, 0)),
             created_at=m.created_at,
+            loaded_at=m.loaded_at,
             started_at=m.started_at,
             finished_at=m.finished_at,
         )

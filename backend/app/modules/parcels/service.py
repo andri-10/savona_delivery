@@ -126,7 +126,7 @@ def assign(session: AsyncSession, parcel: Parcel) -> None:
 
 async def assign_all(session: AsyncSession, parcel_ids: Sequence[uuid.UUID]) -> None:
     """Planning put these parcels on a mission (AT_DEPOT → ASSIGNED)."""
-    found = {p.id: p for p in await repo.many(session, parcel_ids)}
+    found = {p.id: p for p in await repo.many(session, parcel_ids, lock=True)}
     for parcel_id in parcel_ids:
         parcel = found.get(parcel_id)
         if parcel is None:

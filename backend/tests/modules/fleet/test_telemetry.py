@@ -485,3 +485,31 @@ async def test_a_parcel_held_on_another_robot_is_not_released_by_this_one(
     assert await db_session.scalar(select(Parcel.state).where(Parcel.id == pid)) is (
         ParcelState.AT_DEPOT
     )
+
+
+async def test_a_mission_ending_badly_puts_its_robot_on_hold(
+    run: Run, dispatcher: Dispatcher
+) -> None:
+    await run.read(occupied=False, last_mission_aborted=True)  # stopped on the robot
+    await drain(dispatcher)
+
+    robot = await run.robot()
+    assert robot.on_hold is True and robot.hold_reason == "stopped_on_robot"
+
+
+async def test_a_mission_refused_before_sending_does_not_hold_the_robot(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    worker_sessions: SessionFactory,
+    dispatcher: Dispatcher,
+) -> None:
+    from app.adapters.robots.base import RobotStatus as Status
+
+    mission_id, robot, _ = await delivery_mission(client, db_session)
+    robot_id = robot.id
+    busy = FakeGateway(Status.model_validate(status(occupied=True).model_dump()))
+    assert (await dispatch_mission(worker_sessions, busy, mission_id, LIMITS)).outcome == "rejected"
+    await drain(dispatcher)
+
+    db_session.expire_all()
+    assert (await db_session.get(Robot, robot_id)).on_hold is False  # type: ignore[union-attr]

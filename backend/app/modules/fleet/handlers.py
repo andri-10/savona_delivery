@@ -6,8 +6,14 @@ from app.adapters.robots.base import RobotGateway
 from app.adapters.robots.factory import get_robot_gateway
 from app.core.config import get_settings
 from app.core.events import HandlerContext, handles
-from app.modules.fleet import dispatch
-from app.modules.fleet.events import MissionPlanned
+from app.modules.fleet import dispatch, service
+from app.modules.fleet import repository as repo
+from app.modules.fleet.events import (
+    MissionAborted,
+    MissionDispatchFailed,
+    MissionLoaded,
+    MissionPlanned,
+)
 from app.modules.planning.validation import Limits
 
 # Replaced in tests; the worker uses the gateway for ROBOT_MODE.
@@ -18,13 +24,32 @@ def _gateway() -> RobotGateway:
     return gateway_provider()
 
 
-@handles(MissionPlanned, retry=False)
+@handles(MissionPlanned, MissionLoaded, retry=False)
 async def dispatch_planned_mission(
-    session: AsyncSession, event: MissionPlanned, ctx: HandlerContext
+    session: AsyncSession, event: MissionPlanned | MissionLoaded, ctx: HandlerContext
 ) -> None:
     """retry=False: a failure here is never retried (it could resend `execute_mission`). The
     mission is claimed in its own committed transaction inside `dispatch_mission`, so even a
     redelivered event cannot send it twice."""
+    settings = get_settings()
     await dispatch.dispatch_mission(
-        ctx.sessions, _gateway(), event.mission_id, Limits.from_settings(get_settings())
+        ctx.sessions,
+        _gateway(),
+        event.mission_id,
+        Limits.from_settings(settings),
+        require_loaded=settings.loading_confirmation_required,
     )
+
+
+@handles(MissionAborted, MissionDispatchFailed)
+async def hold_robot_after_a_bad_ending(
+    session: AsyncSession, event: MissionAborted | MissionDispatchFailed, ctx: HandlerContext
+) -> None:
+    """A mission that may have reached the robot ended badly (stopped, error, offline, lost or
+    refused dispatch): someone must look at the robot before planning uses it again. Missions
+    that never left (validation, never claimed) do not hold the robot."""
+    mission = await repo.get_mission(session, event.mission_id)
+    if mission is None or mission.dispatch_claimed_at is None:
+        return
+    reason = event.reason if isinstance(event, MissionAborted) else "dispatch_failed"
+    await service.hold_robot(session, event.robot_id, reason)

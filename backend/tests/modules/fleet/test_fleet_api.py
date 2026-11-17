@@ -338,3 +338,40 @@ async def test_customers_see_the_robot_only_while_it_carries_their_parcel(
     assert positions and positions[-1]["robot_id"] == str(robot_id)
     assert not [e for e in theirs if e["event"] == "robot.position"]
     assert not [e for e in mine if e["event"] in ("robot.updated", "mission.updated")]
+
+
+async def test_admins_hold_and_release_robots(
+    client: AsyncClient, db_session: AsyncSession, admin: dict[str, str]
+) -> None:
+    robot = await make_robot(db_session)
+    robot_id = robot.id
+
+    held = await client.post(f"{ROBOTS}/{robot_id}/hold", headers=admin, json={"reason": "wheel"})
+    detail = (await client.get(f"{ROBOTS}/{robot_id}", headers=admin)).json()
+    assert held.status_code == 200 and held.json()["action"] == "hold"
+    assert detail["on_hold"] is True and detail["hold_reason"] == "admin: wheel"
+
+    released = await client.post(f"{ROBOTS}/{robot_id}/release", headers=admin)
+    detail = (await client.get(f"{ROBOTS}/{robot_id}", headers=admin)).json()
+    assert released.status_code == 200 and detail["on_hold"] is False
+    assert (await client.post(f"{ROBOTS}/{uuid.uuid4()}/release", headers=admin)).status_code == 404
+
+
+async def test_admins_confirm_a_planned_mission_is_loaded(
+    client: AsyncClient, db_session: AsyncSession, admin: dict[str, str]
+) -> None:
+    mission_id, _, _ = await delivery_mission(client, db_session)
+
+    res = await client.post(f"{MISSIONS}/{mission_id}/loaded", headers=admin)
+    again = await client.post(f"{MISSIONS}/{mission_id}/loaded", headers=admin)
+
+    assert res.status_code == again.status_code == 200
+    assert res.json()["loaded_at"] is not None and res.json()["state"] == "PLANNED"
+    assert again.json()["loaded_at"] == res.json()["loaded_at"]  # idempotent
+    db_session.expire_all()
+    mission = await db_session.get(Mission, mission_id)
+    assert mission is not None
+    mission.state = MissionState.ABORTED
+    await db_session.commit()
+    late = await client.post(f"{MISSIONS}/{mission_id}/loaded", headers=admin)
+    assert late.status_code == 409 and late.json()["code"] == "mission_not_planned"

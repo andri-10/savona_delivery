@@ -19,12 +19,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from pydantic import ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.energy.static import level_at
 from app.adapters.planner.base import PlannerClient
 from app.adapters.planner.schemas import (
+    CONTRACT_VERSION,
     BuildingIn,
     DepotIn,
     EnergyIn,
@@ -70,6 +73,8 @@ logger = logging.getLogger("app.planning")
 # locked parcels are not offered to the planner (every run would propose a mission validation
 # must refuse); they stay AT_DEPOT and are listed as unassigned on each run.
 ACCESS_CODES_READY = False
+
+PLANNING_DISABLED = "planning disabled (PLANNING_ENABLED): planned only, nothing created"
 
 
 # ---------- triggers ----------
@@ -138,7 +143,7 @@ async def run_planning(
     settings: Settings,
 ) -> uuid.UUID | None:
     """Consume every pending trigger into one run. Returns the run id (None: nothing pending)."""
-    run_id = await _claim(sessions, planner.name)
+    run_id = await _claim(sessions, planner.name, settings.planning_active)
     if run_id is None:
         return None
     started = time.monotonic()
@@ -158,9 +163,13 @@ async def run_planning(
     return run_id
 
 
-async def _claim(sessions: SessionFactory, planner_name: str) -> uuid.UUID | None:
+async def _claim(
+    sessions: SessionFactory, planner_name: str, planning_active: bool
+) -> uuid.UUID | None:
+    """Real triggers are consumed first, all together; dry-run triggers get their own run, so a
+    dry run never becomes a real one. With planning switched off every run is a dry run."""
     async with sessions() as session, session.begin():
-        triggers = list(
+        pending = list(
             await session.scalars(
                 select(PlanningTriggerRow)
                 .where(PlanningTriggerRow.run_id.is_(None))
@@ -168,6 +177,8 @@ async def _claim(sessions: SessionFactory, planner_name: str) -> uuid.UUID | Non
                 .with_for_update(skip_locked=True)
             )
         )
+        real = [t for t in pending if not t.dry_run]
+        triggers = real or pending
         if not triggers:
             return None
         run = PlanningRun(
@@ -175,13 +186,14 @@ async def _claim(sessions: SessionFactory, planner_name: str) -> uuid.UUID | Non
             status=PlanningRunStatus.RUNNING,
             trigger_event=triggers[0].kind,
             coalesced_triggers=len(triggers),
-            dry_run=all(t.dry_run for t in triggers),  # a real trigger makes the run real
+            dry_run=not real or not planning_active,
             planner=planner_name,
             started_at=clock.now(),
             request={},
             validation_errors=[],
             mission_ids=[],
             unassigned_parcel_ids=[],
+            error=None if planning_active or not real else PLANNING_DISABLED,
         )
         session.add(run)
         await session.flush()
@@ -231,6 +243,7 @@ async def _execute(
 
     outcome = _check(snap, response, settings)
     run = await _load_run(sessions, run_id)
+    note = run.error  # e.g. planning disabled
     created: list[uuid.UUID] = []
     assigned: set[str] = set()
     charging = [c for c in response.charging if c.action == "start" and c.robot_id in snap.robots]
@@ -238,7 +251,16 @@ async def _execute(
         created, assigned, stale = await _apply(sessions, snap, outcome, run_id)
         outcome.problems += stale
         if settings.planning_auto_charge:
-            created += await _send_to_charge(sessions, snap, charging, settings, run_id)
+            busy = {rs.robot.id for rs, _ in outcome.accepted}
+            charge_ids, charge_problems = await _send_to_charge(
+                sessions,
+                snap,
+                [c for c in charging if uuid.UUID(c.robot_id) not in busy],
+                settings,
+                run_id,
+            )
+            created += charge_ids
+            outcome.problems += charge_problems
     else:
         assigned = {p for _, m in outcome.accepted for s in m.stops for p in s.parcel_ids}
 
@@ -261,6 +283,7 @@ async def _execute(
         parcels_assigned=len(assigned),
         charging_decisions=len(charging),
         unassigned=[p for p in snap.waiting if p not in assigned],
+        error=note,
         alert=AlertCode.plan_rejected if outcome.problems else None,
     )
 
@@ -286,7 +309,7 @@ async def _snapshot(
             if r.state not in (RobotState.OFFLINE, RobotState.ERROR)
         ]
         refs = {r.id: await fleet_service.robot_ref(session, r) for r in robots}
-        active = {r.id: await fleet_repo.active_mission_id(session, r.id) for r in robots}
+        active = {r.id: await fleet_repo.open_mission_id(session, r.id) for r in robots}
         buildings = {str(b.id): b for b in await customers_service.planning_buildings(session)}
         destinations = await fleet_repo.destinations_by_id(
             session,
@@ -338,7 +361,7 @@ async def _snapshot(
         snaps[str(robot.id)] = _RobotSnap(
             robot=robot,
             status=status,
-            state=_planner_state(robot, status, home, active[robot.id], settings),
+            state=_planner_state(robot, status, home, active[robot.id], settings, now),
             return_point=home,
             charger=charger,
         )
@@ -367,7 +390,7 @@ async def _snapshot(
             y=depot.y if depot else 0.0,
         ),
         robots=[
-            _robot_in(s, settings) for s in snaps.values() if s.state is not None and s.return_point
+            r for r in (_robot_in_or_none(s, settings) for s in snaps.values()) if r is not None
         ],
         parcels=[
             ParcelIn(
@@ -406,9 +429,13 @@ def _planner_state(
     home: RobotDestination | None,
     active_mission: uuid.UUID | None,
     settings: Settings,
+    now: datetime,
 ) -> str | None:
-    """`idle` only when the robot could take a mission right now: no mission of ours, a
-    complete healthy status, nothing running, standing at its depot (parcels are loaded there)."""
+    """`idle` only when the robot could take a mission right now: not on hold, no mission of
+    ours (planned or running), IDLE for the settling time, a complete healthy status, nothing
+    running, standing at its depot (parcels are loaded there)."""
+    if robot.on_hold:
+        return None
     if robot.state in (RobotState.DELIVERING, RobotState.RETURNING, RobotState.GOING_TO_CHARGE):
         return "delivering"
     if active_mission is not None:
@@ -417,8 +444,12 @@ def _planner_state(
         return None  # no fresh answer: not offered
     if robot.state is RobotState.CHARGING:
         return "charging"
+    settled = robot.state_since is None or (
+        now - robot.state_since >= timedelta(seconds=settings.planning_idle_settle_seconds)
+    )
     ready = (
-        not status.missing_safety_fields
+        settled
+        and not status.missing_safety_fields
         and status.healthy
         and not status.mission_in_progress
         and home is not None
@@ -427,6 +458,18 @@ def _planner_state(
     # Idle but elsewhere (e.g. still at its charger): not offered for deliveries (P5 sends it
     # back); reported as charging so the planner does not plan for it.
     return "idle" if ready else "charging"
+
+
+def _robot_in_or_none(s: _RobotSnap, settings: Settings) -> RobotIn | None:
+    """One robot with odd values (e.g. battery over 100 %) is left out, not the whole run."""
+    if s.state is None or s.return_point is None:
+        return None
+    try:
+        return _robot_in(s, settings)
+    except ValidationError:
+        logger.warning("Robot %s left out of planning: unusable values", s.robot.name)
+        s.state = None
+        return None
 
 
 def _robot_in(s: _RobotSnap, settings: Settings) -> RobotIn:
@@ -464,6 +507,9 @@ def _robot_in(s: _RobotSnap, settings: Settings) -> RobotIn:
 
 def _check(snap: _Snapshot, response: PlanResponse, settings: Settings) -> _Outcome:
     out = _Outcome(proposed=len(response.missions))
+    if response.contract_version != CONTRACT_VERSION:
+        out.problems.append(f"planner: contract_version {response.contract_version[:10]!r}")
+        return out
     limits = Limits.from_settings(settings)
     used_robots: set[str] = set()
     used_parcels: set[str] = set()
@@ -490,6 +536,11 @@ def _contract_problems(
     rs = snap.robots.get(mission.robot_id)
     if rs is None or rs.state != "idle":
         return ["planner_robot_not_idle"]
+    if len(mission.stops) > 4:  # 3 stops + the return point (manual)
+        return ["planner_too_many_stops"]
+    mine = [p for s in mission.stops for p in s.parcel_ids]
+    if len(mine) != len(set(mine)):
+        return ["planner_parcel_twice"]
     if mission.robot_id in used_robots:
         return ["planner_robot_used_twice"]
     if not mission.stops or not mission.stops[-1].is_return:
@@ -573,7 +624,8 @@ async def _apply(
             if (
                 robot is None
                 or robot.state is not RobotState.IDLE
-                or await fleet_repo.active_mission_id(session, robot.id) is not None
+                or robot.on_hold
+                or await fleet_repo.open_mission_id(session, robot.id) is not None
             ):
                 stale.append(f"{rs.robot.name}: stale_robot_busy")
                 continue
@@ -590,9 +642,10 @@ async def _apply(
                     created_mission = await fleet_service.plan_mission(
                         session, robot, MissionType.delivery, stops, planning_run_id=run_id
                     )
-            except AppError:
-                # A parcel left the depot list since the snapshot (e.g. a courier fix).
-                stale.append(f"{rs.robot.name}: stale_parcels")
+            except (AppError, IntegrityError):
+                # A parcel left the depot list since the snapshot (e.g. a courier fix), or the
+                # robot got another open mission meanwhile (unique index).
+                stale.append(f"{rs.robot.name}: stale_parcels_or_robot")
                 continue
             created.append(created_mission.id)
             assigned.update(p for s in mission.stops for p in s.parcel_ids)
@@ -607,10 +660,11 @@ async def _send_to_charge(
     decisions: Sequence[Any],
     settings: Settings,
     run_id: uuid.UUID,
-) -> list[uuid.UUID]:
+) -> tuple[list[uuid.UUID], list[str]]:
     """PLANNING_AUTO_CHARGE: a parking mission to the robot's charger, validated like any other
     (B3 gate: refused on real robots until confirmed). Dispatch validates it again."""
-    created = []
+    created: list[uuid.UUID] = []
+    problems: list[str] = []
     limits = Limits.from_settings(settings)
     async with sessions() as session, session.begin():
         for decision in decisions:
@@ -622,11 +676,18 @@ async def _send_to_charge(
                 "parking",
                 [StopFacts(Destination(x=c.x, y=c.y, yaw=c.yaw, name=c.name), None, stale=c.stale)],
             )
-            facts = _robot_facts(rs)
-            if validate_mission(facts, rs.status, plan, limits):
+            refused = validate_mission(_robot_facts(rs), rs.status, plan, limits)
+            if refused:
+                problems += [f"{rs.robot.name} (charge): {_describe(p)}" for p in refused]
                 continue
             robot = await fleet_repo.lock_robot(session, rs.robot.id)
-            if robot is None or await fleet_repo.active_mission_id(session, robot.id):
+            if (
+                robot is None
+                or robot.state is not RobotState.IDLE
+                or robot.on_hold
+                or await fleet_repo.open_mission_id(session, robot.id)
+            ):
+                problems.append(f"{rs.robot.name} (charge): stale_robot_busy")
                 continue
             mission = await fleet_service.plan_mission(
                 session,
@@ -636,7 +697,7 @@ async def _send_to_charge(
                 planning_run_id=run_id,
             )
             created.append(mission.id)
-    return created
+    return created, problems
 
 
 def _robot_facts(rs: _RobotSnap) -> RobotFacts:
@@ -651,6 +712,7 @@ def _robot_facts(rs: _RobotSnap) -> RobotFacts:
         return_destination=home.name if home else None,
         charging_destination=rs.charger.name if rs.charger else None,
         return_point=(home.x, home.y) if home else None,
+        on_hold=robot.on_hold,
     )
 
 

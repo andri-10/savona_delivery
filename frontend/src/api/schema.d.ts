@@ -611,6 +611,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/robots/{robot_id}/hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take a robot out of planning until released (no robot command)
+         * @description Planning does not offer a held robot and dispatch refuses missions for it. Robots are also held automatically after a mission that may have reached them ended badly (stop, error, offline, lost or refused dispatch).
+         */
+        post: operations["admin_hold_robot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/robots/{robot_id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Release a held robot back to planning (after checking it) */
+        post: operations["admin_release_robot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/missions": {
         parameters: {
             query?: never;
@@ -639,6 +676,26 @@ export interface paths {
         get: operations["admin_get_mission"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/missions/{mission_id}/loaded": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Depot staff confirm the robot is loaded: the mission may leave (B10)
+         * @description With real robots a planned delivery waits for this; dispatch then validates and sends it once. 409 `mission_not_planned` once it has left or ended.
+         */
+        post: operations["admin_confirm_mission_loaded"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1720,6 +1777,11 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Loaded At
+             * @description Depot staff confirmed the load; with real robots a PLANNED mission waits for this before it is sent (B10)
+             */
+            loaded_at: string | null;
             /** Started At */
             started_at: string | null;
             /** Finished At */
@@ -1758,6 +1820,11 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Loaded At
+             * @description Depot staff confirmed the load; with real robots a PLANNED mission waits for this before it is sent (B10)
+             */
+            loaded_at: string | null;
             /** Started At */
             started_at: string | null;
             /** Finished At */
@@ -2305,7 +2372,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "charge" | "say";
+            action: "charge" | "say" | "hold" | "release";
             /**
              * Accepted At
              * Format: date-time
@@ -2364,6 +2431,13 @@ export interface components {
             current_mission_id: string | null;
             /** Last Seen At */
             last_seen_at: string | null;
+            /**
+             * On Hold
+             * @description Not offered to planning until an admin releases it (set after a stop, an error or a lost dispatch, or by an admin)
+             */
+            on_hold: boolean;
+            /** Hold Reason */
+            hold_reason: string | null;
             health: components["schemas"]["RobotHealthOut"] | null;
             /** Max Speed Mps */
             max_speed_mps: number;
@@ -2412,6 +2486,11 @@ export interface components {
             cloud_ok: boolean;
             /** Error Message */
             error_message: string;
+        };
+        /** RobotHoldIn */
+        RobotHoldIn: {
+            /** Reason */
+            reason?: string | null;
         };
         /** RobotKpiOut */
         RobotKpiOut: {
@@ -2469,6 +2548,13 @@ export interface components {
             current_mission_id: string | null;
             /** Last Seen At */
             last_seen_at: string | null;
+            /**
+             * On Hold
+             * @description Not offered to planning until an admin releases it (set after a stop, an error or a lost dispatch, or by an admin)
+             */
+            on_hold: boolean;
+            /** Hold Reason */
+            hold_reason: string | null;
         };
         /** RobotPositionEvent */
         RobotPositionEvent: {
@@ -5782,6 +5868,162 @@ export interface operations {
             };
         };
     };
+    admin_hold_robot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                robot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RobotHoldIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RobotActionOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_release_robot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                robot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RobotActionOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
     admin_list_missions: {
         parameters: {
             query?: {
@@ -5894,6 +6136,91 @@ export interface operations {
             };
             /** @description Not found (also returned for objects that belong to someone else) */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_confirm_mission_loaded: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mission_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissionOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

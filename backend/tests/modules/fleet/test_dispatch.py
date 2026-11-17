@@ -9,6 +9,7 @@ import httpx
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.robots.base import (
@@ -238,17 +239,50 @@ async def test_a_locked_parcel_is_never_sent_on_a_tr3(
 async def test_a_robot_with_a_mission_in_flight_gets_no_second_one(
     client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
 ) -> None:
+    """The database refuses a second open mission; dispatch would refuse it too."""
     mission_id, robot, _ = await delivery_mission(client, db_session)
+    robot_id = robot.id
     db_session.add(
-        Mission(robot_id=robot.id, type=MissionType.delivery, state=MissionState.DISPATCHING)
+        Mission(robot_id=robot_id, type=MissionType.delivery, state=MissionState.DISPATCHING)
     )
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+    await db_session.rollback()
+    gw = FakeGateway()
+
+    assert (await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)).outcome == (
+        "dispatched"
+    )
+    assert len(gw.sent) == 1
+
+
+async def test_a_held_robot_gets_no_mission(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    mission_id, robot, _ = await delivery_mission(client, db_session)
+    robot.on_hold = True
     await db_session.commit()
     gw = FakeGateway()
 
     result = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
 
-    assert "robot_has_active_mission" in {p.code for p in result.problems}
+    assert "robot_on_hold" in {p.code for p in result.problems}
     assert gw.sent == []
+
+
+async def test_with_real_robots_a_delivery_waits_for_the_loading_confirmation_b10(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    mission_id, _, _ = await delivery_mission(client, db_session)
+    gw = FakeGateway()
+
+    waiting = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS, require_loaded=True)
+    assert waiting.outcome == "awaiting_loading" and gw.sent == []
+
+    await fleet_service.confirm_loaded(db_session, mission_id)
+    await db_session.commit()
+    sent = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS, require_loaded=True)
+    assert sent.outcome == "dispatched" and len(gw.sent) == 1
 
 
 # ---------- the robot's answer ----------

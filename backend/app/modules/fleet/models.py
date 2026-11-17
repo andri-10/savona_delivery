@@ -30,6 +30,8 @@ from app.modules.fleet.schemas import (
 # A robot runs at most one mission at a time: the dispatch claim relies on this index, so two
 # dispatchers (or a redelivered event) can never both send a mission to one robot.
 ACTIVE_MISSION_STATES = ("DISPATCHING", "DISPATCHED", "IN_PROGRESS")
+# One *open* mission per robot, planned ones included: planning can never stack missions.
+OPEN_MISSION_STATES = ("PLANNED", *ACTIVE_MISSION_STATES)
 
 
 class RobotDestination(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -87,6 +89,10 @@ class Robot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     state_since: Mapped[datetime | None]
     destination_index: Mapped[int | None]  # robot's index in the last reading
     battery_low_reported: Mapped[bool] = mapped_column(default=False, server_default="false")
+    # Out of service for planning until an admin releases it: set by an admin, or automatically
+    # after a mission that may have reached the robot ended badly (stop, error, lost dispatch).
+    on_hold: Mapped[bool] = mapped_column(default=False, server_default="false")
+    hold_reason: Mapped[str | None] = mapped_column(String(40))
     last_healthy_at: Mapped[datetime | None]  # give-up clock for OFFLINE/ERROR missions
 
 
@@ -112,11 +118,11 @@ class Mission(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "missions"
     __table_args__ = (
         Index(
-            "uq_missions_one_active_per_robot",
+            "uq_missions_one_open_per_robot",
             "robot_id",
             unique=True,
             postgresql_where=text(
-                "state IN (" + ", ".join(f"'{s}'" for s in ACTIVE_MISSION_STATES) + ")"
+                "state IN (" + ", ".join(f"'{s}'" for s in OPEN_MISSION_STATES) + ")"
             ),
         ),
         Index("ix_missions_state", "state"),
@@ -140,6 +146,7 @@ class Mission(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # No answer from the robot to execute_mission: it may be driving. Never resent.
     dispatch_uncertain: Mapped[bool] = mapped_column(default=False)
     stop_requested_at: Mapped[datetime | None]  # an admin's stop_mission was acknowledged
+    loaded_at: Mapped[datetime | None]  # depot staff confirmed the shelves are loaded (B10)
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
 

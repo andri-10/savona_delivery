@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.pagination import PageParams
 from app.modules.fleet.models import (
     ACTIVE_MISSION_STATES,
+    OPEN_MISSION_STATES,
     Mission,
     MissionStop,
     MissionStopParcel,
@@ -186,3 +187,14 @@ async def parcels_last_aborted_on(
         )
     )
     return list(rows)
+
+
+async def open_mission_id(
+    session: AsyncSession, robot_id: uuid.UUID, *, other_than: uuid.UUID | None = None
+) -> uuid.UUID | None:
+    query = select(Mission.id).where(
+        Mission.robot_id == robot_id, Mission.state.in_(OPEN_MISSION_STATES)
+    )
+    if other_than is not None:
+        query = query.where(Mission.id != other_than)
+    return await session.scalar(query.limit(1))

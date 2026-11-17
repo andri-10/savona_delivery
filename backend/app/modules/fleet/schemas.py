@@ -104,6 +104,11 @@ class RobotOut(BaseModel):
     locked_compartments: int
     current_mission_id: UUID | None
     last_seen_at: datetime | None
+    on_hold: bool = Field(
+        description="Not offered to planning until an admin releases it (set after a stop, an "
+        "error or a lost dispatch, or by an admin)"
+    )
+    hold_reason: str | None
 
 
 class MissionOut(BaseModel):
@@ -116,6 +121,10 @@ class MissionOut(BaseModel):
     stop_count: int = Field(description="Delivery stops, without the return point")
     parcel_count: int
     created_at: datetime
+    loaded_at: datetime | None = Field(
+        description="Depot staff confirmed the load; with real robots a PLANNED mission waits "
+        "for this before it is sent (B10)"
+    )
     started_at: datetime | None
     finished_at: datetime | None
 
@@ -155,9 +164,13 @@ class SayIn(BaseModel):
     message: str = Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]+$")
 
 
+class RobotHoldIn(BaseModel):
+    reason: str | None = Field(None, max_length=40, pattern=r"^[^\x00-\x1f\x7f]*$")
+
+
 class RobotActionOut(BaseModel):
     robot_id: UUID
-    action: Literal["charge", "say"]
+    action: Literal["charge", "say", "hold", "release"]
     accepted_at: datetime
 
 

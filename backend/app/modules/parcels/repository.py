@@ -26,12 +26,20 @@ async def get(session: AsyncSession, parcel_id: uuid.UUID, *, fresh: bool = Fals
     return await session.get(Parcel, parcel_id, populate_existing=fresh)
 
 
-async def many(session: AsyncSession, parcel_ids: Sequence[uuid.UUID]) -> list[Parcel]:
+async def many(
+    session: AsyncSession, parcel_ids: Sequence[uuid.UUID], *, lock: bool = False
+) -> list[Parcel]:
+    """`lock`: row locks (ordered by id) for check-then-update, e.g. assigning to a mission."""
     if not parcel_ids:
         return []
     query = (
-        select(Parcel).where(Parcel.id.in_(parcel_ids)).execution_options(populate_existing=True)
+        select(Parcel)
+        .where(Parcel.id.in_(parcel_ids))
+        .order_by(Parcel.id)
+        .execution_options(populate_existing=True)
     )
+    if lock:
+        query = query.with_for_update()
     return list(await session.scalars(query))
 
 

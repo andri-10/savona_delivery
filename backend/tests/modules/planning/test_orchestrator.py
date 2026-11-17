@@ -11,7 +11,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.planner.factory import ReferencePlanner
-from app.adapters.planner.schemas import MissionOut, PlanRequest, PlanResponse, StopOut
+from app.adapters.planner.schemas import (
+    ChargingOut,
+    MissionOut,
+    PlanRequest,
+    PlanResponse,
+    StopOut,
+)
 from app.adapters.robots.base import Destination, MissionKind, RobotRef, RobotStatus
 from app.core.clock import FixedClock
 from app.core.config import Settings, get_settings
@@ -697,3 +703,148 @@ async def test_an_outbox_row_for_each_run_update(world: World) -> None:
         .where(OutboxEvent.type == "PlanningRunUpdated")
     )
     assert rows == 2  # started, finished
+
+
+# ---------- safety review: holds, off-switch, settling, hostile plans ----------
+
+
+async def test_a_held_robot_is_not_offered_to_the_planner(world: World) -> None:
+    await world.robot("tr3-a", on_hold=True, hold_reason="stopped_by_admin")
+    await world.parcel("B1")
+    await world.trigger()
+
+    run = await world.plan()
+
+    assert run.request["robots"] == [] and run.status is PlanningRunStatus.SKIPPED
+
+
+async def test_a_robot_just_back_to_idle_waits_for_the_settling_time(world: World) -> None:
+    await world.robot("tr3-a", state_since=world.clock.now() - timedelta(seconds=5))
+    await world.parcel("B1")
+    await world.trigger()
+
+    run = await world.plan(planning_idle_settle_seconds=20)
+
+    assert run.request["robots"][0]["state"] == "charging"  # not offered as idle
+    assert await world.missions() == []
+
+
+async def test_with_planning_switched_off_runs_are_dry(world: World) -> None:
+    await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    await world.trigger(PlanningTrigger.ParcelsArrived)
+
+    run = await world.plan(planning_enabled=False)
+
+    assert run.dry_run and run.missions_planned == 1 and run.error == service.PLANNING_DISABLED
+    assert await world.missions() == []
+    assert await world.parcel_state(parcel) is ParcelState.AT_DEPOT
+
+
+def test_planning_is_off_by_default_for_real_robots() -> None:
+    settings = get_settings()
+    assert settings.model_copy(update={"robot_mode": "lan"}).planning_active is False
+    assert settings.model_copy(update={"robot_mode": "fake"}).planning_active is True
+    assert settings.model_copy(update={"robot_mode": "cloud"}).loading_confirmation_required
+
+
+async def test_a_dry_run_trigger_never_becomes_a_real_run(world: World) -> None:
+    await world.robot("tr3-a")
+    await world.parcel("B1")
+    await world.trigger(dry_run=True)
+    await world.trigger(PlanningTrigger.ParcelsArrived)
+
+    first = await world.plan()
+    first_facts = (first.dry_run, first.coalesced_triggers)
+    second = await world.plan()
+
+    assert first_facts == (False, 1)
+    assert (second.dry_run, second.coalesced_triggers) == (True, 1)
+
+
+async def test_a_robot_with_a_planned_mission_is_not_offered_again(world: World) -> None:
+    await world.robot("tr3-a")
+    await world.parcel("B1")
+    await world.trigger()
+    await world.plan()  # PLANNED, not yet dispatched
+    await world.parcel("B2")
+    await world.trigger()
+
+    run = await world.plan()
+
+    assert run.request["robots"][0]["state"] == "delivering"
+    assert len(await world.missions()) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "problem"),
+    [
+        (
+            lambda rid, bid, pid: _one_mission(rid, [StopOutWithParcels(bid, [pid, pid])]),
+            "planner_parcel_twice",
+        ),
+        (
+            lambda rid, bid, pid: _one_mission(
+                rid, [StopOutWithParcels(bid, [pid]) for _ in range(4)]
+            ),
+            "planner_too_many_stops",
+        ),
+        (
+            lambda rid, bid, pid: PlanResponse(contract_version="9.9", missions=[]),
+            "contract_version",
+        ),
+    ],
+    ids=["same parcel twice in one mission", "more than 3 stops", "unknown contract version"],
+)
+async def test_hostile_or_garbled_plans_are_refused(
+    world: World, answer: Any, problem: str
+) -> None:
+    robot_id = await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    building = await world.session.scalar(select(Building.id).where(Building.name.startswith("B1")))
+    await world.trigger()
+
+    run = await world.plan(
+        Scripted(answer(str(robot_id), str(building), parcel)), parcels_per_shelf=2
+    )
+
+    assert any(problem in e for e in run.validation_errors), run.validation_errors
+    assert await world.missions() == []
+    assert await world.parcel_state(parcel) is ParcelState.AT_DEPOT
+
+
+def StopOutWithParcels(building: str, parcels: list[str]) -> StopOut:
+    return StopOut(building=building, shelf="top", parcel_ids=parcels)
+
+
+async def test_a_robot_with_unusable_values_is_left_out_not_the_whole_run(world: World) -> None:
+    await world.robot("weird")
+    await world.robot("fine")
+    world.gateway.statuses["weird"] = RobotStatus.model_validate(
+        IDLE_AT_DEPOT | {"battery_percentage": 140.0}
+    )
+    await world.parcel("B1")
+    await world.trigger()
+
+    run = await world.plan()
+
+    assert [r["name"] for r in run.request["robots"]] == ["fine"]
+    assert run.status is PlanningRunStatus.SUCCEEDED
+
+
+async def test_a_robot_given_a_mission_is_not_also_sent_to_charge(world: World) -> None:
+    robot_id = await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    building = str(
+        await world.session.scalar(select(Building.id).where(Building.name.startswith("B1")))
+    )
+    both = _one_mission(
+        str(robot_id), [StopOut(building=building, shelf="top", parcel_ids=[parcel])]
+    )
+    both.charging = [ChargingOut(robot_id=str(robot_id), action="start", target_pct=100)]
+    await world.trigger()
+
+    await world.plan(Scripted(both), planning_auto_charge=True)
+
+    (mission,) = await world.missions()
+    assert mission.type is MissionType.delivery

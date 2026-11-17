@@ -15,7 +15,12 @@ from app.core.errors import AppError
 from app.core.pagination import PageParams
 from app.core.state_machine import StateMachine
 from app.modules.fleet import repository as repo
-from app.modules.fleet.events import MissionPlanned, RobotStateChanged
+from app.modules.fleet.events import (
+    MissionLoaded,
+    MissionPlanned,
+    RobotHoldChanged,
+    RobotStateChanged,
+)
 from app.modules.fleet.models import (
     Mission,
     MissionStop,
@@ -309,3 +314,54 @@ async def stop_arrivals_between(
         .where(MissionStop.arrived_at >= start, MissionStop.arrived_at < end)
     )
     return [(pid, at) for pid, at in rows if at is not None]
+
+
+# ---------- holds and loading (planning safety) ----------
+
+
+async def hold_robot(
+    session: AsyncSession, robot_id: uuid.UUID, reason: str, *, by_admin: bool = False
+) -> bool:
+    robot = await repo.lock_robot(session, robot_id)
+    if robot is None:
+        return False
+    changed = not robot.on_hold
+    robot.on_hold = True
+    robot.hold_reason = ("admin: " if by_admin else "") + reason[:30]
+    if changed:
+        outbox.add(session, RobotHoldChanged(robot_id=robot.id, on_hold=True))
+    return changed
+
+
+async def release_robot(session: AsyncSession, robot_id: uuid.UUID) -> bool:
+    robot = await repo.lock_robot(session, robot_id)
+    if robot is None:
+        return False
+    changed = robot.on_hold
+    robot.on_hold, robot.hold_reason = False, None
+    if changed:
+        outbox.add(session, RobotHoldChanged(robot_id=robot.id, on_hold=False))
+    return changed
+
+
+async def confirm_loaded(session: AsyncSession, mission_id: uuid.UUID) -> Mission:
+    """Depot staff loaded the shelves of a PLANNED mission (B10): it may now be dispatched
+    (dispatch still validates and claims it)."""
+    mission = await repo.lock_mission(session, mission_id)
+    if mission is None:
+        raise AppError("not_found", "Mission not found", 404)
+    if mission.state is not MissionState.PLANNED:
+        raise AppError("mission_not_planned", "Only a planned mission waits for loading", 409)
+    if mission.loaded_at is None:
+        mission.loaded_at = clock.now()
+        outbox.add(session, MissionLoaded(mission_id=mission.id, robot_id=mission.robot_id))
+    return mission
+
+
+async def open_mission_id(session: AsyncSession, robot_id: uuid.UUID) -> uuid.UUID | None:
+    """PLANNED or active: a robot with one gets no other (planning, dispatch)."""
+    return await repo.open_mission_id(session, robot_id)
+
+
+async def get_robot_exists(session: AsyncSession, robot_id: uuid.UUID) -> bool:
+    return await repo.get_robot(session, robot_id) is not None

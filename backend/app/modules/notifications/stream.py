@@ -39,9 +39,11 @@ from app.modules.fleet.events import (
     MissionDispatched,
     MissionDispatchFailed,
     MissionFinished,
+    MissionLoaded,
     MissionRejected,
     RobotArrivedAtStop,
     RobotError,
+    RobotHoldChanged,
     RobotLeftStop,
     RobotMoved,
     RobotOffline,
@@ -103,6 +105,7 @@ async def _customer_users(session: AsyncSession, customer_id: uuid.UUID | None) 
 
 ROBOT_EVENTS = (
     RobotStateChanged,
+    RobotHoldChanged,
     RobotOffline,
     RobotError,
     BatteryLow,
@@ -110,6 +113,7 @@ ROBOT_EVENTS = (
 )
 MISSION_EVENTS = (
     MissionDispatched,
+    MissionLoaded,
     MissionConfirmed,
     MissionFinished,
     MissionAborted,

@@ -14,6 +14,26 @@ class MissionPlanned:
 
 
 @dataclass(frozen=True)
+class MissionLoaded:
+    """Depot staff confirmed the load (B10): the mission may now be dispatched."""
+
+    mission_id: uuid.UUID
+    robot_id: uuid.UUID
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
+class RobotHoldChanged:
+    robot_id: uuid.UUID
+    on_hold: bool
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
 class MissionRejected:
     """`validate_mission()` refused the mission; nothing was sent to the robot."""
 

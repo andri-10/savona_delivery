@@ -43,6 +43,7 @@ class RobotFacts:
     return_destination: str | None
     charging_destination: str | None
     return_point: tuple[float, float] | None = None  # where parcels are loaded
+    on_hold: bool = False  # an admin must release it first
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,8 @@ def payload_destinations(plan: MissionPlan) -> list[Destination]:
 def _check_robot(robot: RobotFacts, status: RobotStatus | None, out: list[Problem]) -> None:
     if robot.state is not RobotState.IDLE:
         out.append(Problem("robot_not_idle", f"The robot is {robot.state.value}, not IDLE"))
+    if robot.on_hold:
+        out.append(Problem("robot_on_hold", "The robot is on hold until an admin releases it"))
     if status is None:
         out.append(Problem("robot_offline", "No fresh status from the robot"))
         return
