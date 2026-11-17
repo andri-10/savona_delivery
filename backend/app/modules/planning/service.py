@@ -66,6 +66,11 @@ from app.modules.planning.validation import (
 
 logger = logging.getLogger("app.planning")
 
+# TODO(P4B): locked TR4 deliveries need an access code per mission (D13, B1). Until codes exist,
+# locked parcels are not offered to the planner (every run would propose a mission validation
+# must refuse); they stay AT_DEPOT and are listed as unassigned on each run.
+ACCESS_CODES_READY = False
+
 
 # ---------- triggers ----------
 
@@ -113,6 +118,7 @@ class _Snapshot:
     buildings: dict[str, customers_service.PlanningBuilding]
     destinations: dict[uuid.UUID, RobotDestination]
     parcels: dict[str, parcels_service.PlannableParcel]
+    waiting: list[str]  # every plannable parcel, offered to the planner or not
 
     def request_building(self, parcel_id: str) -> str | None:
         return next((p.building for p in self.request.parcels if p.id == parcel_id), None)
@@ -254,7 +260,7 @@ async def _execute(
         missions_planned=len(created) if not run.dry_run else len(outcome.accepted),
         parcels_assigned=len(assigned),
         charging_decisions=len(charging),
-        unassigned=[p for p in snap.parcels if p not in assigned],
+        unassigned=[p for p in snap.waiting if p not in assigned],
         alert=AlertCode.plan_rejected if outcome.problems else None,
     )
 
@@ -340,7 +346,8 @@ async def _snapshot(
     usable = {
         str(p.id): p
         for p in parcels
-        if str(homes.get(p.customer_id)) in buildings
+        if (ACCESS_CODES_READY or not p.requires_locked)
+        and str(homes.get(p.customer_id)) in buildings
         and not destinations[buildings[str(homes[p.customer_id])].destination_id].stale
     }
     depot = next((s.return_point for s in snaps.values() if s.return_point), None)
@@ -390,7 +397,7 @@ async def _snapshot(
             if not destinations[b.destination_id].stale
         ],
     )
-    return _Snapshot(request, snaps, buildings, destinations, usable)
+    return _Snapshot(request, snaps, buildings, destinations, usable, [str(p.id) for p in parcels])
 
 
 def _planner_state(
@@ -684,7 +691,7 @@ async def _finish(
         run.unassigned_parcel_ids = [uuid.UUID(p) for p in unassigned]
         run.error = error
         outbox.add(session, PlanningRunUpdated(run_id=run_id))
-        if alert is not None:
+        if alert is not None and await _news(session, run):
             notifications_service.raise_alert(session, alert)
     logger.info(
         "Planning run %s: %s, %d mission(s), %d problem(s)",
@@ -692,6 +699,24 @@ async def _finish(
         status.value,
         missions_planned,
         len(problems),
+    )
+
+
+async def _news(session: AsyncSession, run: PlanningRun) -> bool:
+    """Alert once per situation: not when the previous run ended the same way (same status,
+    same problems, same error), as happens when every trigger re-plans the same refusal."""
+    previous = await session.scalar(
+        select(PlanningRun)
+        .where(PlanningRun.id != run.id, PlanningRun.status != PlanningRunStatus.RUNNING)
+        .order_by(PlanningRun.started_at.desc(), PlanningRun.id.desc())
+        .limit(1)
+    )
+    if previous is None:
+        return True
+    return (previous.status, sorted(previous.validation_errors or []), previous.error) != (
+        run.status,
+        sorted(run.validation_errors or []),
+        run.error,
     )
 
 

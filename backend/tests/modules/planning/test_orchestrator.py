@@ -394,7 +394,10 @@ def _one_mission(robot_id: str, stops: list[StopOut]) -> PlanResponse:
     )
 
 
-async def test_an_invalid_plan_is_rejected_and_stored_with_its_problems(world: World) -> None:
+async def test_an_invalid_plan_is_rejected_and_stored_with_its_problems(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service, "ACCESS_CODES_READY", True)  # offer the locked parcel
     robot_id = await world.robot("tr3-a")
     locked = await world.parcel("B1", requires_locked=True)
     building = await world.session.scalar(select(Building.id).where(Building.name.startswith("B1")))
@@ -477,15 +480,34 @@ async def test_a_parcel_planned_twice_is_accepted_once(world: World) -> None:
 
 
 async def test_locked_parcels_wait_for_access_codes(world: World) -> None:
+    """TODO(P4B): until TR4 access codes exist they are not offered to the planner at all."""
     await world.robot("tr4-a", "TR4")
     locked = await world.parcel("B2", requires_locked=True)
     await world.trigger()
 
     run = await world.plan()
 
-    assert run.status is PlanningRunStatus.REJECTED
-    assert any("access_code_missing" in e for e in run.validation_errors)  # TODO(P4B)
+    assert locked not in {p["id"] for p in run.request["parcels"]}
+    assert uuid.UUID(locked) in run.unassigned_parcel_ids
+    assert run.status is PlanningRunStatus.SKIPPED and run.validation_errors == []
     assert await world.parcel_state(locked) is ParcelState.AT_DEPOT
+    assert await outbox_rows(world.session, "AdminAlertRaised") == []
+
+
+async def test_the_same_refusal_alerts_once_not_at_every_run(world: World) -> None:
+    robot_id = await world.robot("tr3-a")
+    heavy = await world.parcel("B1", weight_kg=12.0)  # too heavy for a TR3 shelf
+    building = await world.session.scalar(select(Building.id).where(Building.name.startswith("B1")))
+    bad = _one_mission(
+        str(robot_id), [StopOut(building=str(building), shelf="top", parcel_ids=[heavy])]
+    )
+    for _ in range(3):
+        await world.trigger()
+        run = await world.plan(Scripted(bad))
+        assert run.status is PlanningRunStatus.REJECTED
+
+    alerts = [a.payload["code"] for a in await outbox_rows(world.session, "AdminAlertRaised")]
+    assert alerts == ["plan_rejected"]
 
 
 # ---------- failures and races ----------
