@@ -101,9 +101,9 @@ const healthy: Schemas["RobotHealthOut"] = {
 };
 
 export const robots: Schemas["RobotOut"][] = [
-  { id: R.tr31, name: "tr3-1", model: "TR3", state: "DELIVERING", battery_pct: 68, speed_mps: 0.8, x: 52.4, y: 40.1, yaw: 0.9, open_shelves: 3, locked_compartments: 0, current_mission_id: ids.missions.tr31, last_seen_at: at(0) },
-  { id: R.tr32, name: "tr3-2", model: "TR3", state: "CHARGING", battery_pct: 34, speed_mps: 0, x: -2.5, y: 1.2, yaw: 3.14, open_shelves: 3, locked_compartments: 0, current_mission_id: null, last_seen_at: at(0) },
-  { id: R.tr41, name: "tr4-1", model: "TR4", state: "DELIVERING", battery_pct: 81, speed_mps: 0.8, x: 44.0, y: 19.6, yaw: 0.6, open_shelves: 1, locked_compartments: 1, current_mission_id: ids.missions.tr41, last_seen_at: at(0) },
+  { id: R.tr31, name: "tr3-1", model: "TR3", state: "DELIVERING", battery_pct: 68, speed_mps: 0.8, x: 52.4, y: 40.1, yaw: 0.9, open_shelves: 3, locked_compartments: 0, current_mission_id: ids.missions.tr31, last_seen_at: at(0), on_hold: false, hold_reason: null },
+  { id: R.tr32, name: "tr3-2", model: "TR3", state: "CHARGING", battery_pct: 34, speed_mps: 0, x: -2.5, y: 1.2, yaw: 3.14, open_shelves: 3, locked_compartments: 0, current_mission_id: null, last_seen_at: at(0), on_hold: false, hold_reason: null },
+  { id: R.tr41, name: "tr4-1", model: "TR4", state: "DELIVERING", battery_pct: 81, speed_mps: 0.8, x: 44.0, y: 19.6, yaw: 0.6, open_shelves: 1, locked_compartments: 1, current_mission_id: ids.missions.tr41, last_seen_at: at(0), on_hold: false, hold_reason: null },
 ];
 
 // ---------- parcels ----------
@@ -295,7 +295,7 @@ const stop = (seq: number, destId: string, shelf: Schemas["Shelf"] | null, parce
 export const missions: Schemas["MissionDetailOut"][] = [
   {
     id: ids.missions.tr31, robot_id: R.tr31, robot_name: "tr3-1", planning_run_id: ids.runs.latest, type: "delivery", state: "IN_PROGRESS",
-    stop_count: 2, parcel_count: 2, created_at: at(-14), started_at: at(-9), finished_at: null, aborted_reason: null,
+    stop_count: 2, parcel_count: 2, created_at: at(-14), loaded_at: null, started_at: at(-9), finished_at: null, aborted_reason: null,
     stops: [
       stop(1, D.b1, "top", [P.saraDelivered], -3, -1, "CONFIRMED"),
       stop(2, D.b4, "middle", [P.marco], null, null, "PENDING"),
@@ -304,12 +304,12 @@ export const missions: Schemas["MissionDetailOut"][] = [
   },
   {
     id: ids.missions.tr41, robot_id: R.tr41, robot_name: "tr4-1", planning_run_id: ids.runs.latest, type: "delivery", state: "IN_PROGRESS",
-    stop_count: 1, parcel_count: 1, created_at: at(-12), started_at: at(-6), finished_at: null, aborted_reason: null,
+    stop_count: 1, parcel_count: 1, created_at: at(-12), loaded_at: null, started_at: at(-6), finished_at: null, aborted_reason: null,
     stops: [stop(1, D.b2, "locked", [P.giuliaLocked], null, null, "PENDING"), stop(2, D.depot, null, [], null, null, null)],
   },
   {
     id: ids.missions.done, robot_id: R.tr32, robot_name: "tr3-2", planning_run_id: ids.runs.manual, type: "delivery", state: "COMPLETED",
-    stop_count: 1, parcel_count: 1, created_at: at(-60 * 24 - 30), started_at: at(-60 * 24 - 25), finished_at: at(-60 * 24 + 6), aborted_reason: null,
+    stop_count: 1, parcel_count: 1, created_at: at(-60 * 24 - 30), loaded_at: null, started_at: at(-60 * 24 - 25), finished_at: at(-60 * 24 + 6), aborted_reason: null,
     stops: [stop(1, D.b2, "top", [P.giuliaDelivered], -60 * 24 - 2, -60 * 24, "CONFIRMED"), stop(2, D.depot, null, [], -60 * 24 + 6, null, null)],
   },
 ];
@@ -412,20 +412,20 @@ export function energyOverview(): Schemas["EnergyOverviewOut"] {
 
 export const planningRuns: Schemas["PlanningRunDetailOut"][] = [
   {
-    id: ids.runs.latest, trigger_event: "ParcelsArrived", coalesced_triggers: 2, status: "SUCCEEDED", planner: "reference",
+    id: ids.runs.latest, trigger_event: "ParcelsArrived", coalesced_triggers: 2, status: "SUCCEEDED", dry_run: false, planner: "reference",
     started_at: at(-14), duration_ms: 132, missions_planned: 2, parcels_assigned: 3, charging_decisions: 1, error: null,
     request: { planning_time: at(-14), trigger: "ParcelsArrived", energy: { level: 3, e_min_pct: 15, e_max_pct: 95 }, robots: 3, parcels: 5 },
     response: { missions: [{ robot_id: "tr3-1", stops: 2 }, { robot_id: "tr4-1", stops: 1 }], charging: [{ robot_id: "tr3-2", action: "start" }], meta: { solver_ms: 118 } },
     validation_errors: [], mission_ids: [ids.missions.tr31, ids.missions.tr41], unassigned_parcel_ids: [P.giuliaOpen, P.sara],
   },
   {
-    id: ids.runs.skipped, trigger_event: "BatteryLow", coalesced_triggers: 1, status: "SKIPPED", planner: "reference",
+    id: ids.runs.skipped, trigger_event: "BatteryLow", coalesced_triggers: 1, status: "SKIPPED", dry_run: false, planner: "reference",
     started_at: at(-40), duration_ms: 9, missions_planned: 0, parcels_assigned: 0, charging_decisions: 0, error: null,
     request: { planning_time: at(-40), trigger: "BatteryLow", robots: 3, parcels: 0 }, response: null,
     validation_errors: [], mission_ids: [], unassigned_parcel_ids: [],
   },
   {
-    id: ids.runs.manual, trigger_event: "Manual", coalesced_triggers: 1, status: "SUCCEEDED", planner: "reference",
+    id: ids.runs.manual, trigger_event: "Manual", coalesced_triggers: 1, status: "SUCCEEDED", dry_run: false, planner: "reference",
     started_at: at(-60 * 24 - 30), duration_ms: 87, missions_planned: 1, parcels_assigned: 1, charging_decisions: 0, error: null,
     request: { planning_time: at(-60 * 24 - 30), trigger: "Manual", robots: 3, parcels: 1 }, response: { missions: [{ robot_id: "tr3-2", stops: 1 }] },
     validation_errors: [], mission_ids: [ids.missions.done], unassigned_parcel_ids: [],

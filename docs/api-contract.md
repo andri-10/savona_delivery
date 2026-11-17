@@ -102,8 +102,11 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | POST | `/admin/robots/{robot_id}/stop` | Stop the robot now (robot `stop_mission`), synchronously | bearer | 200 | 401, 403, 404, 422, 502 | AD-4 |
 | POST | `/admin/robots/{robot_id}/charge` | Send an idle robot to its charging base (moves the robot) | bearer | 202 | 401, 403, 404, 409, 422, 502 | AD-3, AD-4 |
 | POST | `/admin/robots/{robot_id}/say` | Make the robot speak (robot `say`); never retried automatically | bearer | 202 | 401, 403, 404, 422, 502 | AD-4 |
+| POST | `/admin/robots/{robot_id}/hold` | Take a robot out of planning until released (no robot command) | bearer | 200 | 401, 403, 404, 422 | AD-4 |
+| POST | `/admin/robots/{robot_id}/release` | Release a held robot back to planning (after checking it) | bearer | 200 | 401, 403, 404, 422 | AD-4 |
 | GET | `/admin/missions` | Missions, newest first | bearer | 200 | 401, 403, 422 | AD-4, AD-5 |
 | GET | `/admin/missions/{mission_id}` | Mission with stops, shelves, parcels and timestamps | bearer | 200 | 401, 403, 404, 422 | AD-1, AD-4, AD-5 |
+| POST | `/admin/missions/{mission_id}/loaded` | Depot staff confirm the robot is loaded: the mission may leave (B10) | bearer | 200 | 401, 403, 404, 409, 422 | AD-4 |
 | GET | `/admin/destinations` | Robot destinations (mirror of the Tactile cloud) | bearer | 200 | 401, 403, 422 | AD-4 |
 | POST | `/admin/destinations/sync` | Pull destinations from the Tactile cloud (read-only on the cloud) | bearer | 200 | 401, 403, 422, 502 | AD-4 |
 | GET | `/admin/energy` | Current EMS level, thresholds, equipment and robot batteries | bearer | 200 | 401, 403, 422 | AD-3 |
@@ -112,7 +115,7 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | GET | `/admin/planning/runs` | Planning runs, newest first | bearer | 200 | 401, 403, 422 | AD-5 |
 | GET | `/admin/planning/runs/{run_id}` | Run with planner request/response, validation errors and missions | bearer | 200 | 401, 403, 404, 422 | AD-5 |
 | POST | `/admin/planning/trigger` | Queue a manual planning run (may move robots unless dry_run) | bearer | 202 | 401, 403, 422 | AD-5 |
-| GET | `/admin/planning/kpis` | KPIs over a period (default: today) | bearer | 200 | 401, 403, 422 | AD-5 |
+| GET | `/admin/planning/kpis` | KPIs over a period (default: today, at most 31 days) | bearer | 200 | 401, 403, 422 | AD-5 |
 | GET | `/admin/stream` | SSE: parcels, robots, missions, planning runs and alerts | stream token | 200 | 401, 403, 422 | AD-1, AD-4, AD-5 |
 
 ## System
@@ -137,7 +140,7 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | AD-1 | Parcel monitoring | `GET /admin/parcels`<br>`GET /admin/parcels/{parcel_id}`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/stream` |
 | AD-2 | Customer monitoring | `GET /admin/customers`<br>`GET /admin/customers/{customer_id}`<br>`GET /admin/buildings`<br>`POST /admin/buildings`<br>`GET /admin/buildings/{building_id}`<br>`PATCH /admin/buildings/{building_id}`<br>`DELETE /admin/buildings/{building_id}` |
 | AD-3 | Energy (EMS) monitoring | `GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/charge`<br>`GET /admin/energy`<br>`PUT /admin/energy/settings` |
-| AD-4 | Fleet monitoring | `GET /admin/system`<br>`GET /admin/buildings`<br>`PATCH /admin/buildings/{building_id}`<br>`GET /admin/robots`<br>`GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/stop`<br>`POST /admin/robots/{robot_id}/charge`<br>`POST /admin/robots/{robot_id}/say`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/destinations`<br>`POST /admin/destinations/sync`<br>`GET /config/map`<br>`GET /admin/stream` |
+| AD-4 | Fleet monitoring | `GET /admin/system`<br>`GET /admin/buildings`<br>`PATCH /admin/buildings/{building_id}`<br>`GET /admin/robots`<br>`GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/stop`<br>`POST /admin/robots/{robot_id}/charge`<br>`POST /admin/robots/{robot_id}/say`<br>`POST /admin/robots/{robot_id}/hold`<br>`POST /admin/robots/{robot_id}/release`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`POST /admin/missions/{mission_id}/loaded`<br>`GET /admin/destinations`<br>`POST /admin/destinations/sync`<br>`GET /config/map`<br>`GET /admin/stream` |
 | AD-5 | Planning monitoring | `GET /admin/system`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/planning/status`<br>`GET /admin/planning/runs`<br>`GET /admin/planning/runs/{run_id}`<br>`POST /admin/planning/trigger`<br>`GET /admin/planning/kpis`<br>`GET /admin/stream` |
 
 ## Additions beyond the outline §4 table
@@ -152,6 +155,9 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | DELETE | `/courier/van-arrivals/{arrival_id}` | Courier can cancel an arrival announced by mistake |
 | DELETE | `/courier/van-arrivals/{arrival_id}/parcels/{parcel_id}` | Courier can correct a wrong parcel row before arrival |
 | POST | `/admin/robots/{robot_id}/say` | Admin say action from the feature list |
+| POST | `/admin/robots/{robot_id}/hold` | Out-of-service flag before planning re-sends robots |
+| POST | `/admin/robots/{robot_id}/release` | Out-of-service flag before planning re-sends robots |
+| POST | `/admin/missions/{mission_id}/loaded` | Loading confirmation before departure (blocker B10) |
 | GET | `/admin/destinations` | Needed to map buildings to destinations |
 | GET | `/config/map` | Map calibration (AGENTS.md frontend conventions) |
 | GET | `/admin/planning/status` | AD-5 asks for the current planning status |

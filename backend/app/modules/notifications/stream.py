@@ -39,9 +39,11 @@ from app.modules.fleet.events import (
     MissionDispatched,
     MissionDispatchFailed,
     MissionFinished,
+    MissionLoaded,
     MissionRejected,
     RobotArrivedAtStop,
     RobotError,
+    RobotHoldChanged,
     RobotLeftStop,
     RobotMoved,
     RobotOffline,
@@ -61,12 +63,15 @@ from app.modules.notifications.schemas import (
     NotificationCreatedEvent,
     ParcelRemovedEvent,
     ParcelUpdatedEvent,
+    PlanningRunEvent,
     RobotPositionEvent,
     RobotPositionOut,
     RobotUpdatedEvent,
 )
 from app.modules.parcels import service as parcels_service
 from app.modules.parcels.events import ParcelLinkedToCustomer, ParcelRemoved, ParcelStateChanged
+from app.modules.planning import views as planning_views
+from app.modules.planning.events import PlanningRunUpdated
 
 type SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
@@ -81,6 +86,8 @@ ALERT_TEXT = {
     AlertCode.retry_limit_reached: "A parcel reached the delivery retry limit.",
     AlertCode.event_handler_failed: "A background step failed repeatedly and was given up; "
     "see the worker log.",
+    AlertCode.planner_failed: "The planner failed or timed out; nothing was planned. The next "
+    "trigger tries again.",
     AlertCode.mission_aborted: "A mission was stopped or given up. Parcels on board stay FAILED "
     "until the robot is back at its depot; check where the robot and its load are.",
 }
@@ -98,6 +105,7 @@ async def _customer_users(session: AsyncSession, customer_id: uuid.UUID | None) 
 
 ROBOT_EVENTS = (
     RobotStateChanged,
+    RobotHoldChanged,
     RobotOffline,
     RobotError,
     BatteryLow,
@@ -105,6 +113,7 @@ ROBOT_EVENTS = (
 )
 MISSION_EVENTS = (
     MissionDispatched,
+    MissionLoaded,
     MissionConfirmed,
     MissionFinished,
     MissionAborted,
@@ -136,6 +145,8 @@ async def _audience(session: AsyncSession, event: Any) -> tuple[bool, list[uuid.
             return True, users
         case _ if isinstance(event, ROBOT_EVENTS + MISSION_EVENTS):
             return True, []
+        case PlanningRunUpdated():
+            return True, []
         case ParcelStateChanged() | ParcelLinkedToCustomer() | ParcelRemoved():
             return True, await _customer_users(session, event.customer_id)
         case NotificationCreated():
@@ -152,6 +163,7 @@ async def _audience(session: AsyncSession, event: Any) -> tuple[bool, list[uuid.
     NotificationCreated,
     AdminAlertRaised,
     RobotMoved,
+    PlanningRunUpdated,
     *ROBOT_EVENTS,
     *MISSION_EVENTS,
 )
@@ -250,6 +262,11 @@ async def render(session: AsyncSession, viewer: Viewer, event: Any) -> BaseModel
                 return None
             robot = await fleet_views.robot_out(session, event.robot_id)
             return RobotUpdatedEvent(robot=robot) if robot else None
+        case PlanningRunUpdated():
+            if not viewer.is_admin:
+                return None
+            run = await planning_views.run_out_by_id(session, event.run_id)
+            return PlanningRunEvent(run=run) if run else None
         case _ if isinstance(event, MISSION_EVENTS):
             if not viewer.is_admin:
                 return None
@@ -265,6 +282,7 @@ events.register_event_types(
     NotificationCreated,
     AdminAlertRaised,
     RobotMoved,
+    PlanningRunUpdated,
     *ROBOT_EVENTS,
     *MISSION_EVENTS,
 )

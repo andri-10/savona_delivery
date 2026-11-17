@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import clock
-from app.core.errors import AppError
+from app.core.errors import AppError, require_aware
 from app.core.pagination import Page, PageParams
 from app.modules.customers import service as customers_service
 from app.modules.fleet import repository as repo
@@ -70,6 +70,8 @@ def _robot_out(robot: Robot, mission: Mission | None) -> RobotOut:
         locked_compartments=robot.locked_compartments,
         current_mission_id=mission.id if mission else None,
         last_seen_at=robot.last_seen_at,
+        on_hold=robot.on_hold,
+        hold_reason=robot.hold_reason,
     )
 
 
@@ -150,6 +152,7 @@ async def telemetry(
 ) -> TelemetryOut:
     if await repo.get_robot(session, robot_id) is None:
         raise robot_not_found()
+    require_aware(start, end)
     end = end or clock.now()
     start = start or end - timedelta(hours=1)
     if start >= end:
@@ -227,6 +230,7 @@ async def _mission_outs(session: AsyncSession, missions: Sequence[Mission]) -> l
             stop_count=int(stop_counts.get(m.id, 0)),
             parcel_count=int(parcel_counts.get(m.id, 0)),
             created_at=m.created_at,
+            loaded_at=m.loaded_at,
             started_at=m.started_at,
             finished_at=m.finished_at,
         )

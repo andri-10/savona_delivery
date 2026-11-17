@@ -149,6 +149,29 @@ export const adminHandlers = [
       ? response(202).json(accepted(params.robot_id, "say"))
       : response(404).json(notFound("Robot")),
   ),
+  http.post("/api/v1/admin/robots/{robot_id}/hold", ({ params, response }) => {
+    const r = robots.find((x) => x.id === params.robot_id);
+    if (!r) return response(404).json(notFound("Robot"));
+    r.on_hold = true;
+    r.hold_reason = "admin: manual";
+    return response(200).json({ robot_id: r.id, action: "hold", accepted_at: at(0) });
+  }),
+  http.post("/api/v1/admin/robots/{robot_id}/release", ({ params, response }) => {
+    const r = robots.find((x) => x.id === params.robot_id);
+    if (!r) return response(404).json(notFound("Robot"));
+    r.on_hold = false;
+    r.hold_reason = null;
+    return response(200).json({ robot_id: r.id, action: "release", accepted_at: at(0) });
+  }),
+  http.post("/api/v1/admin/missions/{mission_id}/loaded", ({ params, response }) => {
+    const m = missions.find((x) => x.id === params.mission_id);
+    if (!m) return response(404).json(notFound("Mission"));
+    if (m.state !== "PLANNED") {
+      return response(409).json({ code: "mission_not_planned", message: "Only a planned mission waits for loading", details: null });
+    }
+    m.loaded_at = m.loaded_at ?? at(0);
+    return response(200).json(toMission(m));
+  }),
   http.get("/api/v1/admin/missions", ({ request, query, response }) => {
     const robotId = query.get("robot_id");
     const states = query.getAll("state");

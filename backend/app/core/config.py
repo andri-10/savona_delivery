@@ -118,15 +118,34 @@ class Settings(BaseSettings):
     planner_url: str = "http://localhost:8100"
     planner_timeout_s: float = 30
     planner_debounce_s: float = 2
+    # Planning may create missions (else every run is a dry run). None = only with fake robots:
+    # with real robots someone must switch it on deliberately.
+    planning_enabled: bool | None = None
+    # Missions wait for an admin's "loaded" confirmation before dispatch (blocker B10).
+    # None = required with real robots, not with fake robots.
+    dispatch_require_loaded: bool | None = None
+    # A robot is offered to the planner only after being IDLE (and healthy) this long.
+    planning_idle_settle_seconds: float = Field(default=20, ge=0)
+    # Run the planner again this often while parcels wait at the depot (windows open over time;
+    # the paper's triggers alone would leave them waiting for an unrelated event).
+    planning_rescan_minutes: float = Field(default=10, ge=1)
+    # Charging decisions are recorded; sending robots to charge needs this AND B3 (validation).
+    planning_auto_charge: bool = False
+    planning_charging_power_w: float = Field(default=512, gt=0)  # paper
+    # D18: parcels that failed this many delivery attempts wait for an admin.
+    parcel_retry_limit: int = Field(default=2, ge=1)
 
     # energy
     energy_provider: Literal["static"] = "static"
+    energy_level: int = Field(default=4, ge=1, le=4)  # L(t) until the energy module (P5)
 
     @field_validator(
         "test_database_url",
         "tactile_access_code_field",
         "smtp_user",
         "cookie_secure",
+        "planning_enabled",
+        "dispatch_require_loaded",
         mode="before",
     )
     @classmethod
@@ -173,6 +192,20 @@ class Settings(BaseSettings):
         except ValueError as exc:
             raise ValueError("FERNET_KEY must be a valid Fernet key in prod") from exc
         return self
+
+    @property
+    def planning_active(self) -> bool:
+        return (
+            self.planning_enabled
+            if self.planning_enabled is not None
+            else (self.robot_mode == "fake")
+        )
+
+    @property
+    def loading_confirmation_required(self) -> bool:
+        if self.dispatch_require_loaded is not None:
+            return self.dispatch_require_loaded
+        return self.robot_mode != "fake"  # TODO(B10)
 
     @property
     def robot_time_scale(self) -> float:

@@ -4048,6 +4048,221 @@
         "x-added": "Admin say action from the feature list"
       }
     },
+    "/api/v1/admin/robots/{robot_id}/hold": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Take a robot out of planning until released (no robot command)",
+        "description": "Planning does not offer a held robot and dispatch refuses missions for it. Robots are also held automatically after a mission that may have reached them ended badly (stop, error, offline, lost or refused dispatch).",
+        "operationId": "admin_hold_robot",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "robot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Robot Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RobotHoldIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RobotActionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-4"
+        ],
+        "x-added": "Out-of-service flag before planning re-sends robots"
+      }
+    },
+    "/api/v1/admin/robots/{robot_id}/release": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Release a held robot back to planning (after checking it)",
+        "operationId": "admin_release_robot",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "robot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Robot Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RobotActionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-4"
+        ],
+        "x-added": "Out-of-service flag before planning re-sends robots"
+      }
+    },
     "/api/v1/admin/missions": {
       "get": {
         "tags": [
@@ -4294,6 +4509,119 @@
           "AD-4",
           "AD-5"
         ]
+      }
+    },
+    "/api/v1/admin/missions/{mission_id}/loaded": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Depot staff confirm the robot is loaded: the mission may leave (B10)",
+        "description": "With real robots a planned delivery waits for this; dispatch then validates and sends it once. 409 `mission_not_planned` once it has left or ended.",
+        "operationId": "admin_confirm_mission_loaded",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "mission_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Mission Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-4"
+        ],
+        "x-added": "Loading confirmation before departure (blocker B10)"
       }
     },
     "/api/v1/admin/destinations": {
@@ -5070,7 +5398,7 @@
           "admin"
         ],
         "summary": "Queue a manual planning run (may move robots unless dry_run)",
-        "description": "Same pipeline as event-triggered runs: every mission is validated before dispatch. `dry_run` stores the run without dispatching.",
+        "description": "Same pipeline as event-triggered runs: every mission is validated before dispatch. `dry_run` stores the run without dispatching. A queued manual trigger is merged with other pending triggers; the run is a dry run only if every merged trigger is.",
         "operationId": "admin_trigger_planning",
         "requestBody": {
           "content": {
@@ -5159,7 +5487,8 @@
         "tags": [
           "admin"
         ],
-        "summary": "KPIs over a period (default: today)",
+        "summary": "KPIs over a period (default: today, at most 31 days)",
+        "description": "Computed from our records. Not available yet (null / empty): delivery delay against time windows, charging time per EMS level (charging sessions come with P5); utilization is mission time over the period (online time is not tracked yet).",
         "operationId": "admin_get_kpis",
         "security": [
           {
@@ -6401,6 +6730,7 @@
           "unmatched_recipient",
           "retry_limit_reached",
           "event_handler_failed",
+          "planner_failed",
           "mission_aborted"
         ],
         "title": "AlertCode"
@@ -7858,6 +8188,19 @@
             "format": "date-time",
             "title": "Created At"
           },
+          "loaded_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loaded At",
+            "description": "Depot staff confirmed the load; with real robots a PLANNED mission waits for this before it is sent (B10)"
+          },
           "started_at": {
             "anyOf": [
               {
@@ -7911,6 +8254,7 @@
           "stop_count",
           "parcel_count",
           "created_at",
+          "loaded_at",
           "started_at",
           "finished_at",
           "stops",
@@ -7966,6 +8310,19 @@
             "format": "date-time",
             "title": "Created At"
           },
+          "loaded_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loaded At",
+            "description": "Depot staff confirmed the load; with real robots a PLANNED mission waits for this before it is sent (B10)"
+          },
           "started_at": {
             "anyOf": [
               {
@@ -8002,6 +8359,7 @@
           "stop_count",
           "parcel_count",
           "created_at",
+          "loaded_at",
           "started_at",
           "finished_at"
         ],
@@ -8803,6 +9161,11 @@
           "status": {
             "$ref": "#/components/schemas/PlanningRunStatus"
           },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "Planned and validated only; nothing was created"
+          },
           "planner": {
             "type": "string",
             "enum": [
@@ -8899,6 +9262,7 @@
           "trigger_event",
           "coalesced_triggers",
           "status",
+          "dry_run",
           "planner",
           "started_at",
           "duration_ms",
@@ -8949,6 +9313,11 @@
           },
           "status": {
             "$ref": "#/components/schemas/PlanningRunStatus"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "Planned and validated only; nothing was created"
           },
           "planner": {
             "type": "string",
@@ -9005,6 +9374,7 @@
           "trigger_event",
           "coalesced_triggers",
           "status",
+          "dry_run",
           "planner",
           "started_at",
           "duration_ms",
@@ -9105,6 +9475,9 @@
           "BatteryLow",
           "ChargingCompleted",
           "TimeWindowUpdated",
+          "ParcelsBackAtDepot",
+          "RobotIdle",
+          "Scheduled",
           "Manual"
         ],
         "title": "PlanningTrigger"
@@ -9270,7 +9643,9 @@
             "type": "string",
             "enum": [
               "charge",
-              "say"
+              "say",
+              "hold",
+              "release"
             ],
             "title": "Action"
           },
@@ -9455,6 +9830,22 @@
             ],
             "title": "Last Seen At"
           },
+          "on_hold": {
+            "type": "boolean",
+            "title": "On Hold",
+            "description": "Not offered to planning until an admin releases it (set after a stop, an error or a lost dispatch, or by an admin)"
+          },
+          "hold_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold Reason"
+          },
           "health": {
             "anyOf": [
               {
@@ -9547,6 +9938,8 @@
           "locked_compartments",
           "current_mission_id",
           "last_seen_at",
+          "on_hold",
+          "hold_reason",
           "health",
           "max_speed_mps",
           "battery_capacity_wh",
@@ -9602,6 +9995,25 @@
         ],
         "title": "RobotHealthOut",
         "description": "Flags from the robot's `GET /status`; any false or a non-empty message means ERROR."
+      },
+      "RobotHoldIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40,
+                "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "title": "RobotHoldIn"
       },
       "RobotKpiOut": {
         "properties": {
@@ -9752,6 +10164,22 @@
               }
             ],
             "title": "Last Seen At"
+          },
+          "on_hold": {
+            "type": "boolean",
+            "title": "On Hold",
+            "description": "Not offered to planning until an admin releases it (set after a stop, an error or a lost dispatch, or by an admin)"
+          },
+          "hold_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold Reason"
           }
         },
         "type": "object",
@@ -9768,7 +10196,9 @@
           "open_shelves",
           "locked_compartments",
           "current_mission_id",
-          "last_seen_at"
+          "last_seen_at",
+          "on_hold",
+          "hold_reason"
         ],
         "title": "RobotOut"
       },

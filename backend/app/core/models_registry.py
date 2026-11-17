@@ -8,6 +8,7 @@ from app.modules.identity import models as identity_models
 from app.modules.logistics import models as logistics_models
 from app.modules.notifications import models as notifications_models
 from app.modules.parcels import models as parcels_models
+from app.modules.planning import models as planning_models
 
 __all__ = [
     "Base",
@@ -19,4 +20,5 @@ __all__ = [
     "notifications_models",
     "outbox",
     "parcels_models",
+    "planning_models",
 ]

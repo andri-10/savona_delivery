@@ -172,22 +172,26 @@ async def test_a_delivery_mission_gets_the_return_point_as_last_stop(
     assert event is not None and event.payload["mission_id"] == str(mission.id)
 
 
-async def test_a_robot_can_have_only_one_active_mission(db_session: AsyncSession) -> None:
+@pytest.mark.parametrize(
+    "second", [MissionState.PLANNED, MissionState.DISPATCHING, MissionState.IN_PROGRESS]
+)
+async def test_a_robot_can_have_only_one_open_mission(
+    db_session: AsyncSession, second: MissionState
+) -> None:
+    """Planned missions count too: planning can never stack missions on one robot."""
     robot_id = (await make_robot(db_session)).id
-    first = Mission(robot_id=robot_id, type=MissionType.delivery, state=MissionState.DISPATCHING)
+    first = Mission(robot_id=robot_id, type=MissionType.delivery, state=MissionState.PLANNED)
     db_session.add(first)
     await db_session.commit()
 
-    db_session.add(
-        Mission(robot_id=robot_id, type=MissionType.delivery, state=MissionState.DISPATCHING)
-    )
+    db_session.add(Mission(robot_id=robot_id, type=MissionType.delivery, state=second))
     with pytest.raises(IntegrityError):
         await db_session.commit()
     await db_session.rollback()
 
-    # Planned and finished missions do not count.
+    # Finished missions do not count.
     db_session.add_all(
         Mission(robot_id=robot_id, type=MissionType.delivery, state=s)
-        for s in (MissionState.PLANNED, MissionState.COMPLETED, MissionState.ABORTED)
+        for s in (MissionState.COMPLETED, MissionState.ABORTED)
     )
     await db_session.commit()

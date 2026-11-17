@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
@@ -6,6 +7,7 @@ from fastapi import Depends, Query, status
 
 from app.adapters.robots.factory import RobotGatewayDep
 from app.core.api import reqs
+from app.core.clock import clock
 from app.core.db import SessionDep
 from app.core.errors import error_responses, not_implemented
 from app.core.pagination import Page, PageDep
@@ -21,6 +23,7 @@ from app.modules.fleet.schemas import (
     MissionState,
     RobotActionOut,
     RobotDetailOut,
+    RobotHoldIn,
     RobotOut,
     RobotStopOut,
     SayIn,
@@ -31,6 +34,7 @@ from app.modules.identity.schemas import Role
 
 robots_router = role_router(Role.admin, prefix="/admin/robots", tag="admin")
 AdminDep = Annotated[CurrentUser, Depends(require_role(Role.admin))]
+logger = logging.getLogger("app.fleet")
 missions_router = role_router(Role.admin, prefix="/admin/missions", tag="admin")
 destinations_router = role_router(Role.admin, prefix="/admin/destinations", tag="admin")
 config_router = role_router(*ALL_ROLES, prefix="/config", tag="config")
@@ -121,6 +125,41 @@ async def say_robot(
     return await actions.say(session, gateway, robot_id, body.message, admin.id)
 
 
+@robots_router.post(
+    "/{robot_id}/hold",
+    response_model=RobotActionOut,
+    responses=error_responses(404),
+    summary="Take a robot out of planning until released (no robot command)",
+    description="Planning does not offer a held robot and dispatch refuses missions for it. "
+    "Robots are also held automatically after a mission that may have reached them ended "
+    "badly (stop, error, offline, lost or refused dispatch).",
+    openapi_extra=reqs("AD-4", added="Out-of-service flag before planning re-sends robots"),
+)
+async def hold_robot(
+    robot_id: UUID, body: RobotHoldIn, session: SessionDep, admin: AdminDep
+) -> RobotActionOut:
+    if not await service.get_robot_exists(session, robot_id):
+        raise views.robot_not_found()
+    await service.hold_robot(session, robot_id, body.reason or "manual", by_admin=True)
+    logger.info("Admin %s put robot %s on hold", admin.id, robot_id)
+    return RobotActionOut(robot_id=robot_id, action="hold", accepted_at=clock.now())
+
+
+@robots_router.post(
+    "/{robot_id}/release",
+    response_model=RobotActionOut,
+    responses=error_responses(404),
+    summary="Release a held robot back to planning (after checking it)",
+    openapi_extra=reqs("AD-4", added="Out-of-service flag before planning re-sends robots"),
+)
+async def release_robot(robot_id: UUID, session: SessionDep, admin: AdminDep) -> RobotActionOut:
+    if not await service.get_robot_exists(session, robot_id):
+        raise views.robot_not_found()
+    await service.release_robot(session, robot_id)
+    logger.info("Admin %s released robot %s", admin.id, robot_id)
+    return RobotActionOut(robot_id=robot_id, action="release", accepted_at=clock.now())
+
+
 @missions_router.get(
     "",
     response_model=Page[MissionOut],
@@ -145,6 +184,25 @@ async def list_missions(
 )
 async def get_mission(mission_id: UUID, session: SessionDep) -> MissionDetailOut:
     return await views.mission_detail(session, mission_id)
+
+
+@missions_router.post(
+    "/{mission_id}/loaded",
+    response_model=MissionOut,
+    responses=error_responses(404, 409),
+    summary="Depot staff confirm the robot is loaded: the mission may leave (B10)",
+    description="With real robots a planned delivery waits for this; dispatch then validates "
+    "and sends it once. 409 `mission_not_planned` once it has left or ended.",
+    openapi_extra=reqs("AD-4", added="Loading confirmation before departure (blocker B10)"),
+)
+async def confirm_mission_loaded(
+    mission_id: UUID, session: SessionDep, admin: AdminDep
+) -> MissionOut:
+    await service.confirm_loaded(session, mission_id)
+    logger.info("Admin %s confirmed mission %s loaded", admin.id, mission_id)
+    out = await views.mission_out(session, mission_id)
+    assert out is not None
+    return out
 
 
 @destinations_router.get(

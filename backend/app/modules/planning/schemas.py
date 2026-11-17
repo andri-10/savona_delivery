@@ -22,6 +22,9 @@ class PlanningTrigger(StrEnum):
     BatteryLow = "BatteryLow"
     ChargingCompleted = "ChargingCompleted"
     TimeWindowUpdated = "TimeWindowUpdated"
+    ParcelsBackAtDepot = "ParcelsBackAtDepot"  # held parcels came back with their robot
+    RobotIdle = "RobotIdle"  # a robot became available (back online, error cleared, …)
+    Scheduled = "Scheduled"  # periodic re-plan while parcels wait (time windows open)
     Manual = "Manual"
 
 
@@ -30,6 +33,7 @@ class PlanningRunOut(BaseModel):
     trigger_event: PlanningTrigger
     coalesced_triggers: int = Field(description="Triggers merged into this run (debounce)")
     status: PlanningRunStatus
+    dry_run: bool = Field(description="Planned and validated only; nothing was created")
     planner: Literal["reference", "http"]
     started_at: datetime
     duration_ms: int | None

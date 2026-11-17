@@ -24,7 +24,6 @@ import uuid
 from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,7 +43,7 @@ from app.modules.customers import service as customers_service
 from app.modules.fleet import repository as repo
 from app.modules.fleet import service
 from app.modules.fleet.events import MissionDispatched, MissionDispatchFailed, MissionRejected
-from app.modules.fleet.models import ACTIVE_MISSION_STATES, Mission, Robot
+from app.modules.fleet.models import Mission, Robot
 from app.modules.fleet.schemas import AbortReason, MissionState, MissionType, RobotState
 from app.modules.parcels import service as parcels_service
 from app.modules.parcels.schemas import ParcelState
@@ -63,7 +62,7 @@ logger = logging.getLogger("app.fleet.dispatch")
 
 LOADABLE = frozenset({ParcelState.AT_DEPOT, ParcelState.ASSIGNED})
 
-Outcome = Literal["dispatched", "rejected", "failed", "uncertain", "skipped"]
+Outcome = Literal["dispatched", "rejected", "failed", "uncertain", "skipped", "awaiting_loading"]
 
 
 @dataclass(frozen=True)
@@ -73,8 +72,15 @@ class DispatchResult:
 
 
 async def dispatch_mission(
-    sessions: SessionFactory, gateway: RobotGateway, mission_id: uuid.UUID, limits: Limits
+    sessions: SessionFactory,
+    gateway: RobotGateway,
+    mission_id: uuid.UUID,
+    limits: Limits,
+    *,
+    require_loaded: bool = False,
 ) -> DispatchResult:
+    """`require_loaded` (B10): a delivery waits for the depot staff's "loaded" confirmation
+    (`MissionLoaded` dispatches it then)."""
     # 1. live status (read-only)
     async with sessions() as session:
         mission = await repo.get_mission(session, mission_id)
@@ -86,6 +92,8 @@ async def dispatch_mission(
         return DispatchResult("skipped")
     if state is not MissionState.PLANNED or ref is None:
         return DispatchResult("skipped")
+    if require_loaded and mission is not None and _awaits_loading(mission):
+        return DispatchResult("awaiting_loading")
     status: RobotStatus | None
     try:
         status = await gateway.get_status(ref)
@@ -93,7 +101,7 @@ async def dispatch_mission(
         status = None  # validation reports robot_offline
 
     # 2. claim (validate, PLANNED → DISPATCHING), committed before the robot is called
-    claim = await _claim(sessions, mission_id, status, limits)
+    claim = await _claim(sessions, mission_id, status, limits, require_loaded)
     if not isinstance(claim, _Claimed):
         return claim
 
@@ -123,28 +131,38 @@ class _Claimed:
 
 
 async def _claim(
-    sessions: SessionFactory, mission_id: uuid.UUID, status: RobotStatus | None, limits: Limits
+    sessions: SessionFactory,
+    mission_id: uuid.UUID,
+    status: RobotStatus | None,
+    limits: Limits,
+    require_loaded: bool,
 ) -> _Claimed | DispatchResult:
     try:
-        return await _claim_once(sessions, mission_id, status, limits)
+        return await _claim_once(sessions, mission_id, status, limits, require_loaded)
     except IntegrityError:
         # Another active mission appeared for this robot meanwhile (unique index backstop).
         return await _reject_after_race(sessions, mission_id)
 
 
 async def _claim_once(
-    sessions: SessionFactory, mission_id: uuid.UUID, status: RobotStatus | None, limits: Limits
+    sessions: SessionFactory,
+    mission_id: uuid.UUID,
+    status: RobotStatus | None,
+    limits: Limits,
+    require_loaded: bool,
 ) -> _Claimed | DispatchResult:
     async with sessions() as session, session.begin():
         mission = await repo.lock_mission(session, mission_id)
         if mission is None or mission.state is not MissionState.PLANNED:
             return DispatchResult("skipped")  # already claimed: never send twice
+        if require_loaded and _awaits_loading(mission):
+            return DispatchResult("awaiting_loading")
         robot = await repo.lock_robot(session, mission.robot_id)
         assert robot is not None  # FK
         plan, facts = await _plan(session, mission, robot)
         problems = validate_mission(facts, status, plan, limits)
-        if await _has_active_mission(session, robot.id):
-            problems.append(Problem("robot_has_active_mission", "Another mission is running"))
+        if await repo.open_mission_id(session, robot.id, other_than=mission.id):
+            problems.append(Problem("robot_has_active_mission", "The robot has another mission"))
         if problems:
             await _reject(session, mission, problems)
             return DispatchResult("rejected", tuple(problems))
@@ -267,13 +285,9 @@ async def _flag_stranded_claim(sessions: SessionFactory, mission_id: uuid.UUID) 
         # Telemetry resolves it: running → DISPATCHED/IN_PROGRESS, idle past a timeout → ABORTED.
 
 
-async def _has_active_mission(session: AsyncSession, robot_id: uuid.UUID) -> bool:
-    found = await session.scalar(
-        select(Mission.id).where(
-            Mission.robot_id == robot_id, Mission.state.in_(ACTIVE_MISSION_STATES)
-        )
-    )
-    return found is not None
+def _awaits_loading(mission: Mission) -> bool:
+    """Deliveries are loaded by depot staff first (B10); a parking (charge) trip carries none."""
+    return mission.type is MissionType.delivery and mission.loaded_at is None
 
 
 def _parcel_facts(
@@ -347,5 +361,6 @@ async def _plan(
         return_destination=name(robot.return_destination_id),
         charging_destination=name(robot.charging_destination_id),
         return_point=(home.x, home.y) if home else None,
+        on_hold=robot.on_hold,
     )
     return plan, facts

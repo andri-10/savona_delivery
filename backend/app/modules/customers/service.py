@@ -478,3 +478,65 @@ async def get_customer_admin(
         time_windows=[_window_out(w) for w in await repo.time_windows(session, customer.id)],
         parcels=await parcels_service.recent_summaries(session, customer.id),
     )
+
+
+# ---------- for planning ----------
+
+
+@dataclass(frozen=True)
+class PlanningBuilding:
+    id: uuid.UUID
+    name: str
+    destination_id: uuid.UUID
+    allowed_models: frozenset[str]
+
+
+async def planning_buildings(session: AsyncSession) -> list[PlanningBuilding]:
+    """Buildings a robot can serve (mapped to a destination)."""
+    return [
+        PlanningBuilding(b.id, b.name, b.destination_id, frozenset(b.allowed_models))
+        for b in await repo.list_buildings(session)
+        if b.destination_id is not None
+    ]
+
+
+async def buildings_of_customers(
+    session: AsyncSession, customer_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    if not customer_ids:
+        return {}
+    rows = await session.execute(
+        select(Customer.id, Customer.building_id).where(Customer.id.in_(customer_ids))
+    )
+    return {customer_id: building_id for customer_id, building_id in rows}
+
+
+async def windows_on(
+    session: AsyncSession, customer_ids: Sequence[uuid.UUID], day: dt.date
+) -> dict[uuid.UUID, list[tuple[dt.datetime, dt.datetime]]]:
+    """Each customer's windows on `day` (campus local date) as aware datetimes. Dated windows
+    replace that weekday's windows on that date. Customers without windows are absent."""
+    if not customer_ids:
+        return {}
+    rows = await session.scalars(
+        select(TimeWindow).where(
+            TimeWindow.customer_id.in_(customer_ids),
+            (TimeWindow.on_date == day) | (TimeWindow.weekday == day.weekday()),
+        )
+    )
+    by_customer: dict[uuid.UUID, list[TimeWindow]] = defaultdict(list)
+    for w in rows:
+        by_customer[w.customer_id].append(w)
+    tz = ZoneInfo(get_settings().app_timezone)
+    result = {}
+    for customer_id, windows in by_customer.items():
+        dated = [w for w in windows if w.on_date is not None]
+        chosen = dated or windows
+        result[customer_id] = sorted(
+            (
+                dt.datetime.combine(day, w.start_time, tz),
+                dt.datetime.combine(day, w.end_time, tz),
+            )
+            for w in chosen
+        )
+    return result
