@@ -417,6 +417,45 @@ async def create_admin(session: AsyncSession, email: str, password: str) -> User
     return user
 
 
+async def ensure_demo_user(
+    session: AsyncSession,
+    role: Role,
+    email: str,
+    password: str,
+    *,
+    display_name: str,
+    building_id: uuid.UUID | None = None,
+    company_name: str | None = None,
+) -> tuple[User, bool]:
+    """Seed helper: a verified account per role, created once. An existing account (any role)
+    is left exactly as it is, password included. (user, created)."""
+    email = normalize_email(email)
+    existing = await repo.get_user_by_email(session, email)
+    if existing is not None:
+        return existing, False
+    user = User(
+        email=email,
+        password_hash=security.hash_password(password),
+        role=role,
+        email_verified=True,
+        notify_email=False,
+    )
+    session.add(user)
+    await session.flush()
+    if role is Role.customer:
+        assert building_id is not None
+        await customers.create_customer(
+            session, user_id=user.id, building_id=building_id, display_name=display_name, phone=None
+        )
+    elif role is Role.courier:
+        assert company_name is not None
+        await couriers.create_courier(
+            session, user_id=user.id, display_name=display_name, company_name=company_name
+        )
+    await session.flush()
+    return user, True
+
+
 async def _on_email_verified(session: AsyncSession, user: User) -> None:
     """Parcels that arrived for this address before the customer existed get linked now.
     Only verified addresses are linked, so nobody can claim parcels by typing an email."""

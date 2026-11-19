@@ -52,6 +52,14 @@ class SayIn(BaseModel):
     message: str = Field(min_length=1, max_length=500)
 
 
+class TapIn(BaseModel):
+    """Debug only: what a customer types on the TR4 keypad before tapping."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    code: str | None = Field(default=None, pattern=r"^\d{4,8}$")
+
+
 class OfflineWindow:
     """`/debug/offline`: the robot stops answering its API for a while (503)."""
 
@@ -144,8 +152,22 @@ def create_app(settings: Settings | None = None, *, simulate: bool = True) -> Fa
 
 def _add_debug_routes(app: FastAPI, robot: FakeRobot, offline: OfflineWindow) -> None:
     @app.post("/debug/tap")
-    async def tap() -> dict[str, bool]:
-        return {"tapped": robot.tap()}
+    async def tap(body: TapIn | None = None) -> dict[str, bool]:
+        """`{"code": ...}` in the body (never the URL, which lands in access logs)."""
+        return {"tapped": robot.tap(body.code if body else None)}
+
+    @app.post("/debug/no_show")
+    async def no_show(
+        destination: Annotated[str, Query(min_length=1, max_length=100)],
+    ) -> dict[str, list[str]]:
+        """Nobody comes at the robot's next visit to `destination`: that stop times out."""
+        robot.no_show.add(destination)
+        return {"no_show": sorted(robot.no_show)}
+
+    @app.delete("/debug/no_show")
+    async def clear_no_show() -> dict[str, list[str]]:
+        robot.no_show.clear()
+        return {"no_show": []}
 
     @app.post("/debug/offline")
     async def go_offline(seconds: Annotated[float, Query(gt=0, le=3600)] = 30) -> dict[str, float]:

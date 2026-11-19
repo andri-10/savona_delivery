@@ -8,6 +8,7 @@ real robot, blocker B8):
 - `stop_mission` aborts: `last_mission_aborted = true`, the robot stays where it is.
 """
 
+import hmac
 import math
 import random
 from dataclasses import dataclass, field
@@ -59,6 +60,10 @@ class FakeRobot:
     stop_log: list[StopLog] = field(default_factory=list)
     missions_received: int = 0
     auto_tap_probability: float = 0.0  # from settings; /debug/auto_tap changes it
+    # Destinations where the next simulated customer does not come (one-shot each): a stop
+    # that times out on purpose, whatever the auto-tap probability.
+    no_show: set[str] = field(default_factory=set)
+    wrong_codes: int = 0  # keypad entries that did not match the mission's access code
     time_scale: float = 1.0  # background clock; 0 = frozen (tests then use /debug/step)
     _mission_type: MissionType | None = None
     _tap_requested: bool = False
@@ -82,6 +87,7 @@ class FakeRobot:
         self.access_code, self._mission_type = None, None
         self._tap_requested, self._auto_tap_at = False, None
         self.stop_log, self.missions_received = [], 0
+        self.no_show, self.wrong_codes = set(), 0
         self.auto_tap_probability, self.time_scale = s.auto_tap_probability, s.time_scale
         self._rng = random.Random(s.seed)  # noqa: S311  # simulation, not security
         self._charge_if_docked()
@@ -164,12 +170,18 @@ class FakeRobot:
 
     # ---------- debug ----------
 
-    def tap(self) -> bool:
-        """The customer taps "go" on the screen. Only meaningful while waiting at a stop."""
-        if self.wait_remaining > 0:
-            self._tap_requested = True
-            return True
-        return False
+    def tap(self, code: str | None = None) -> bool:
+        """The customer taps "go" on the screen. Only meaningful while waiting at a stop.
+        `code`: what the customer typed on a TR4 keypad; a wrong one leaves the door shut
+        (no code given: the keypad is skipped, as the older tests do)."""
+        if self.wait_remaining <= 0:
+            return False
+        keypad = self.access_code is not None and code is not None
+        if keypad and not hmac.compare_digest(str(code).encode(), str(self.access_code).encode()):
+            self.wrong_codes += 1
+            return False
+        self._tap_requested = True
+        return True
 
     def fail(self, message: str) -> None:
         self.navigation_is_fine, self.error_message = False, message
@@ -188,6 +200,8 @@ class FakeRobot:
             "charging": self.charging,
             "access_code_set": self.access_code is not None,  # never the code itself
             "door_opened": self.door_opened,
+            "wrong_codes": self.wrong_codes,
+            "no_show": sorted(self.no_show),
             "forced_occupied": self.forced_occupied,
             "missions_received": self.missions_received,
             "stop_log": [vars(s) for s in self.stop_log],
@@ -242,6 +256,9 @@ class FakeRobot:
             if roll < self.auto_tap_probability
             else None
         )
+        if target.name in self.no_show:
+            self.no_show.discard(target.name)
+            self._auto_tap_at = None  # nobody comes this time
 
     def _wait(self, dt: float) -> None:
         spent = min(dt, self.wait_remaining)

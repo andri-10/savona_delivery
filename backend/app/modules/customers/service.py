@@ -236,6 +236,11 @@ async def upsert_building(
     return building
 
 
+async def building_id_by_name(session: AsyncSession, name: str) -> uuid.UUID | None:
+    building = await repo.get_building_by_name(session, name)
+    return building.id if building else None
+
+
 # ---------- customer profiles ----------
 
 

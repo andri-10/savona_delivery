@@ -139,6 +139,13 @@ class Settings(BaseSettings):
     energy_provider: Literal["static"] = "static"
     energy_level: int = Field(default=4, ge=1, le=4)  # L(t) until the energy module (P5)
 
+    # demo accounts (`python -m app.seed`, never in prod). No DEMO_PASSWORD: a random password
+    # per new account is printed once to the console and stored nowhere else.
+    demo_password: SecretStr = SecretStr("")
+    demo_customer_email: str = "savona-demo-customer@example.org"
+    demo_courier_email: str = "savona-demo-courier@example.org"
+    demo_admin_email: str = "savona-demo-admin@example.org"
+
     @field_validator(
         "test_database_url",
         "tactile_access_code_field",
@@ -230,6 +237,7 @@ class Settings(BaseSettings):
             self.jwt_secret,
             self.fernet_key,
             self.smtp_password,
+            self.demo_password,
             self.tactile_token_tr3_1,
             self.tactile_token_tr3_2,
             self.tactile_token_tr4_1,
