@@ -20,14 +20,22 @@ from app.adapters.robots.base import (
     RobotStatus,
     RobotUnavailable,
 )
+from app.core import crypto
 from app.core.clock import FixedClock
 from app.core.errors import AppError
 from app.core.outbox import HandlerRun, OutboxEvent
+from app.modules.fleet import access_codes
 from app.modules.fleet import handlers as fleet_handlers
 from app.modules.fleet import repository as fleet_repo
 from app.modules.fleet import service as fleet_service
 from app.modules.fleet.dispatch import dispatch_mission
-from app.modules.fleet.models import Mission, MissionStop, MissionStopParcel, Robot
+from app.modules.fleet.models import (
+    AccessCode,
+    Mission,
+    MissionStop,
+    MissionStopParcel,
+    Robot,
+)
 from app.modules.fleet.schemas import (
     AbortReason,
     MissionState,
@@ -36,6 +44,7 @@ from app.modules.fleet.schemas import (
     Shelf,
 )
 from app.modules.fleet.service import PlannedStop
+from app.modules.parcels.schemas import ParcelState
 from app.modules.planning.validation import Limits
 from app.workers.dispatcher import Dispatcher, SessionFactory
 from tests.factories import make_building, make_destination, make_robot, make_user
@@ -212,16 +221,82 @@ async def test_an_unreachable_robot_is_never_sent_a_mission(
     assert gw.sent == []
 
 
-async def test_locked_parcels_are_not_sent_until_access_codes_exist(
-    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+async def test_a_locked_delivery_carries_its_access_code_to_the_tr4(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    worker_sessions: SessionFactory,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     mission_id, _, _ = await delivery_mission(client, db_session, model="TR4", locked=True)
+    (row,) = (await db_session.scalars(select(AccessCode))).all()
+    gw = FakeGateway()
+
+    with caplog.at_level("DEBUG"):
+        result = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
+
+    assert result.outcome == "dispatched"
+    ((_, _, _, code),) = gw.sent
+    assert code is not None and len(code) == 6 and code.isdigit()
+    assert crypto.decrypt(row.code_encrypted or "") == code
+    assert row.code_hash == crypto.keyed_hash(code) and code not in row.code_hash
+    # Never in a log line, an outbox payload or the stored mission.
+    assert code not in caplog.text
+    for event in await db_session.scalars(select(OutboxEvent)):
+        assert code not in str(event.payload)
+
+
+async def test_a_locked_delivery_without_a_readable_code_is_never_sent(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    """A code made with another FERNET_KEY (or wiped) is a missing code: refused, not sent."""
+    mission_id, _, _ = await delivery_mission(client, db_session, model="TR4", locked=True)
+    await db_session.execute(update(AccessCode).values(code_encrypted="gAAAAA-not-a-token"))
+    await db_session.commit()
     gw = FakeGateway()
 
     result = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
 
-    assert {p.code for p in result.problems} == {"access_code_missing"}  # TODO(P4)
+    assert {p.code for p in result.problems} == {"access_code_missing"}
     assert gw.sent == []
+
+
+async def test_locked_deliveries_are_refused_on_real_robots_until_b1(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    worker_sessions: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import get_settings
+
+    mission_id, _, _ = await delivery_mission(client, db_session, model="TR4", locked=True)
+    monkeypatch.setattr(get_settings(), "robot_mode", "lan")
+    gw = FakeGateway()
+
+    result = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
+
+    assert "access_code_unconfirmed" in {p.code for p in result.problems}
+    assert gw.sent == []
+
+
+async def test_open_deliveries_carry_no_code(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    mission_id, _, _ = await delivery_mission(client, db_session)
+    gw = FakeGateway()
+
+    await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
+
+    ((_, _, _, code),) = gw.sent
+    assert code is None
+    assert (await db_session.scalars(select(AccessCode))).all() == []
+
+
+def test_access_codes_are_six_random_digits() -> None:
+    codes = {access_codes.new_code() for _ in range(200)}
+    assert all(len(c) == 6 and c.isdigit() for c in codes)
+    assert len(codes) > 190  # CSPRNG, not a constant or a counter
+    assert "code=" not in repr(access_codes.MissionCode(1, "123456"))
+    assert "123456" not in repr(access_codes.MissionCode(1, "123456"))
 
 
 async def test_a_locked_parcel_is_never_sent_on_a_tr3(
@@ -504,6 +579,86 @@ async def test_dispatch_against_the_fake_robot_app(
     assert body["mission_type"] == "delivery"
     assert body["destinations"][0]["name"] == stop_name
     assert "access_code" not in body
+
+
+async def test_the_tr4_code_goes_in_the_fake_robots_access_code_field(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    from app.adapters.robots.tactile_rest import TactileRestGateway
+    from app.core.config import get_settings
+
+    bodies: list[dict[str, Any]] = []
+
+    def robot_api(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/status":
+            return httpx.Response(200, json=IDLE)
+        import json
+
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"result": "ok"})
+
+    gw = TactileRestGateway(get_settings(), mode="fake", transport=httpx.MockTransport(robot_api))
+    mission_id, _, _ = await delivery_mission(client, db_session, model="TR4", locked=True)
+
+    assert (await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)).outcome == "dispatched"
+    (body,) = bodies
+    (row,) = (await db_session.scalars(select(AccessCode))).all()
+    assert body["access_code"] == crypto.decrypt(row.code_encrypted or "")
+    assert body["loop_mission"] is False and len(body["destinations"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("answer", "parcel_state"),
+    [
+        (None, ParcelState.OUT_FOR_DELIVERY),  # dispatched
+        (RobotRejected(409), ParcelState.AT_DEPOT),  # refused by the robot
+        (RobotUnavailable("down", maybe_sent=False), ParcelState.AT_DEPOT),  # never sent
+        (RobotUnavailable("timeout", maybe_sent=True), ParcelState.ASSIGNED),  # it may have it
+    ],
+    ids=["dispatched", "refused", "not-sent", "uncertain"],
+)
+async def test_parcels_follow_the_dispatch_result(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    dispatcher: Dispatcher,
+    gateway_double: FakeGateway,
+    answer: BaseException | None,
+    parcel_state: ParcelState,
+) -> None:
+    gateway_double.execute_error = answer
+    mission_id, _, _ = await delivery_mission(client, db_session)
+
+    await drain(dispatcher)
+
+    assert await _parcel_states(db_session, mission_id) == [parcel_state]
+
+
+async def test_parcels_of_a_mission_refused_by_validation_go_back_to_the_depot(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    dispatcher: Dispatcher,
+    gateway_double: FakeGateway,
+) -> None:
+    mission_id, _, _ = await delivery_mission(client, db_session, locked=True)  # locked on a TR3
+
+    await drain(dispatcher)
+
+    assert gateway_double.sent == []
+    assert await _parcel_states(db_session, mission_id) == [ParcelState.AT_DEPOT]
+
+
+async def _parcel_states(session: AsyncSession, mission_id: uuid.UUID) -> list[ParcelState]:
+    from app.modules.parcels.models import Parcel
+
+    session.expire_all()
+    return list(
+        await session.scalars(
+            select(Parcel.state)
+            .join(MissionStopParcel, MissionStopParcel.parcel_id == Parcel.id)
+            .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+            .where(MissionStop.mission_id == mission_id)
+        )
+    )
 
 
 async def test_an_incomplete_status_from_the_robot_blocks_dispatch(

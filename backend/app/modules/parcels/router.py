@@ -5,7 +5,7 @@ from fastapi import Depends, Query
 
 from app.core.api import NO_STORE, reqs
 from app.core.db import SessionDep
-from app.core.errors import error_responses, not_implemented
+from app.core.errors import error_responses
 from app.core.pagination import Page, PageDep
 from app.modules.customers import service as customers_service
 from app.modules.identity.deps import CurrentUser, require_role, role_router
@@ -61,14 +61,18 @@ async def get_parcel(
     responses=error_responses(404),
     dependencies=NO_STORE,
     summary="TR4 door code: owner only, only after the robot departed",
-    description="404 for other customers' parcels, open-shelf parcels, before `MissionStarted`, "
-    "and after delivery or the end of the mission (whichever is first), so the response never "
-    "reveals whether a code exists. Sent with `Cache-Control: no-store`. This is the only "
-    "endpoint that returns the code (not in notifications, emails, streams or admin views).",
+    description="404 for other customers' parcels, open-shelf parcels, before the robot "
+    "departed (mission DISPATCHED), and once the robot left the stop or the mission ended, so "
+    "the response never reveals whether a code exists. Sent with `Cache-Control: no-store`. "
+    "This is the only endpoint that returns the code (not in notifications, emails, streams or "
+    "admin views).",
     openapi_extra=reqs("CU-4", "EV-2"),
 )
-async def get_access_code(parcel_id: UUID) -> AccessCodeOut:
-    raise not_implemented("4")
+async def get_access_code(
+    parcel_id: UUID, user: CustomerUser, session: SessionDep
+) -> AccessCodeOut:
+    customer = await customers_service.require_customer(session, user.id)
+    return await service.access_code_for_customer(session, customer.id, parcel_id)
 
 
 @admin_router.get(

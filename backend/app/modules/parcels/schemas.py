@@ -77,7 +77,8 @@ class AccessCodeOut(BaseModel):
         description="6 digits (D13). TODO(B1): confirm the TR4 keypad format before field tests",
     )
     expires_at: datetime | None = Field(
-        description="Expires at delivery or when the mission ends, whichever is first"
+        description="Null while the code is valid: it expires when the robot leaves the stop "
+        "or the mission ends (the endpoint then answers 404)"
     )
 
 

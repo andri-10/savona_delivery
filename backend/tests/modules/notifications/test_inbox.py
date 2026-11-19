@@ -187,7 +187,7 @@ async def test_failed_delivery_attempts_are_notified_each_time(
     await drain(dispatcher)
 
     types = [n.type for n in await notifications_of(db_session, customer)]
-    assert types == ["parcel_at_depot", "parcel_failed", "parcel_failed"]
+    assert types == ["parcel_at_depot", *["parcel_on_its_way", "parcel_failed"] * 2]
     failed = (await notifications_of(db_session, customer))[1]
     assert "TRK-FAIL" in failed.body
     assert "Nobody at the door" not in failed.body  # internal notes stay internal

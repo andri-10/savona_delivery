@@ -169,6 +169,7 @@ _ALLOWED_SECRET_FIELDS = {
     ("ErrorOut", "code"),
     ("AlertOut", "code"),
     ("CustomerParcelDetailOut", "access_code_available"),
+    ("NotificationPayload", "access_code_url"),  # the endpoint's path, never the code
 }
 _FORBIDDEN = re.compile(
     r"password|secret|hash|pin$|^ip$|ip_address|cloud_token|namespace|fernet|access_code|door_code"

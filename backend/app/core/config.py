@@ -139,6 +139,13 @@ class Settings(BaseSettings):
     energy_provider: Literal["static"] = "static"
     energy_level: int = Field(default=4, ge=1, le=4)  # L(t) until the energy module (P5)
 
+    # demo accounts (`python -m app.seed`, never in prod). No DEMO_PASSWORD: a random password
+    # per new account is printed once to the console and stored nowhere else.
+    demo_password: SecretStr = SecretStr("")
+    demo_customer_email: str = "savona-demo-customer@example.org"
+    demo_courier_email: str = "savona-demo-courier@example.org"
+    demo_admin_email: str = "savona-demo-admin@example.org"
+
     @field_validator(
         "test_database_url",
         "tactile_access_code_field",
@@ -182,15 +189,21 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _prod_needs_real_secrets(self) -> "Settings":
-        if self.app_env != "prod":
+        # Real robots need real secrets too, whatever APP_ENV says (TR4 codes, admin tokens).
+        if self.app_env != "prod" and self.robot_mode == "fake":
             return self
         jwt = self.jwt_secret.get_secret_value()
         if len(jwt) < 32 or jwt.startswith("change-me"):
-            raise ValueError("JWT_SECRET must be a generated value of 32+ characters in prod")
+            raise ValueError(
+                "JWT_SECRET must be a generated value of 32+ characters in prod and with real "
+                "robots (ROBOT_MODE=lan|cloud)"
+            )
         try:
             Fernet(self.fernet_key.get_secret_value())
         except ValueError as exc:
-            raise ValueError("FERNET_KEY must be a valid Fernet key in prod") from exc
+            raise ValueError(
+                "FERNET_KEY must be a valid Fernet key in prod and with real robots"
+            ) from exc
         return self
 
     @property
@@ -230,6 +243,7 @@ class Settings(BaseSettings):
             self.jwt_secret,
             self.fernet_key,
             self.smtp_password,
+            self.demo_password,
             self.tactile_token_tr3_1,
             self.tactile_token_tr3_2,
             self.tactile_token_tr4_1,

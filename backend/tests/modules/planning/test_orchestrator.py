@@ -24,8 +24,8 @@ from app.core.config import Settings, get_settings
 from app.core.outbox import OutboxEvent
 from app.modules.customers.models import Building, TimeWindow
 from app.modules.fleet import handlers as fleet_handlers
-from app.modules.fleet.models import Mission, Robot, RobotDestination
-from app.modules.fleet.schemas import MissionState, MissionType, RobotModel, RobotState
+from app.modules.fleet.models import AccessCode, Mission, MissionStop, Robot, RobotDestination
+from app.modules.fleet.schemas import MissionState, MissionType, RobotModel, RobotState, Shelf
 from app.modules.parcels.models import Parcel
 from app.modules.parcels.schemas import ParcelState
 from app.modules.planning import service
@@ -400,10 +400,7 @@ def _one_mission(robot_id: str, stops: list[StopOut]) -> PlanResponse:
     )
 
 
-async def test_an_invalid_plan_is_rejected_and_stored_with_its_problems(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(service, "ACCESS_CODES_READY", True)  # offer the locked parcel
+async def test_an_invalid_plan_is_rejected_and_stored_with_its_problems(world: World) -> None:
     robot_id = await world.robot("tr3-a")
     locked = await world.parcel("B1", requires_locked=True)
     building = await world.session.scalar(select(Building.id).where(Building.name.startswith("B1")))
@@ -485,19 +482,41 @@ async def test_a_parcel_planned_twice_is_accepted_once(world: World) -> None:
     assert any("planner_parcel_twice" in e for e in run.validation_errors)
 
 
-async def test_locked_parcels_wait_for_access_codes(world: World) -> None:
-    """TODO(P4B): until TR4 access codes exist they are not offered to the planner at all."""
+async def test_a_locked_parcel_is_planned_on_the_tr4_with_one_access_code(world: World) -> None:
     await world.robot("tr4-a", "TR4")
     locked = await world.parcel("B2", requires_locked=True)
     await world.trigger()
 
     run = await world.plan()
+    stored = str(run.request) + str(run.response)
+
+    assert run.status is PlanningRunStatus.SUCCEEDED and run.validation_errors == []
+    assert await world.parcel_state(locked) is ParcelState.ASSIGNED
+    (mission,) = await world.missions()
+    stops = list(
+        await world.session.scalars(
+            select(MissionStop)
+            .where(MissionStop.mission_id == mission.id)
+            .order_by(MissionStop.seq)
+        )
+    )
+    assert [s.shelf for s in stops] == [Shelf.locked, None]
+    (code,) = (await world.session.scalars(select(AccessCode))).all()
+    assert code.stop_id == stops[0].id and code.expires_at is None
+    # The stored request/response of the run never contain it.
+    assert code.code_encrypted and code.code_encrypted not in stored
+
+
+async def test_locked_parcels_wait_on_real_robots_until_b1(world: World) -> None:
+    await world.robot("tr4-a", "TR4")
+    locked = await world.parcel("B2", requires_locked=True)
+    await world.trigger()
+
+    run = await world.plan(robot_mode="lan", planning_enabled=True)
 
     assert locked not in {p["id"] for p in run.request["parcels"]}
     assert uuid.UUID(locked) in run.unassigned_parcel_ids
-    assert run.status is PlanningRunStatus.SKIPPED and run.validation_errors == []
     assert await world.parcel_state(locked) is ParcelState.AT_DEPOT
-    assert await outbox_rows(world.session, "AdminAlertRaised") == []
 
 
 async def test_the_same_refusal_alerts_once_not_at_every_run(world: World) -> None:

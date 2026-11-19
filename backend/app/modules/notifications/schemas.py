@@ -23,6 +23,11 @@ class NotificationPayload(BaseModel):
     parcel_id: UUID | None = None
     robot_id: UUID | None = None
     mission_id: UUID | None = None
+    access_code_url: str | None = Field(
+        default=None,
+        description="TR4 deliveries: the API path where the owner fetches the door code "
+        "(GET /customer/parcels/{id}/access-code). Never the code itself.",
+    )
 
 
 class NotificationOut(BaseModel):

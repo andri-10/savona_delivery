@@ -409,3 +409,64 @@ async def test_the_background_clock_can_be_frozen_and_taps_switched(robot_api: A
     assert robot.auto_tap_probability == 1
     await client.post("/debug/reset")
     assert robot.time_scale == robot.settings.time_scale
+
+
+async def test_the_tr4_keypad_opens_only_with_the_mission_code(make_client: Any) -> None:
+    client, robot = await make_client(robot_model="TR4")
+    destinations = [robot.known_destinations[1], robot.known_destinations[0]]
+    body = {
+        "destinations": [d.model_dump() for d in destinations],
+        "mission_type": "delivery",
+        "loop_mission": False,
+        "access_code": "123456",
+    }
+    assert (await client.post("/execute_mission", json=body)).status_code == 200
+    while robot.wait_remaining <= 0:
+        robot.step(1.0)
+
+    none = await client.post("/debug/tap")
+    wrong = await client.post("/debug/tap", json={"code": "654321"})
+    right = await client.post("/debug/tap", json={"code": "123456"})
+    robot.step(0.5)
+
+    assert [r.json()["tapped"] for r in (none, wrong, right)] == [False, False, True]
+    state = (await client.get("/debug/state")).json()
+    assert state["door_opened"] is True and state["wrong_codes"] == 2
+    assert "123456" not in str(state)
+
+
+async def test_a_no_show_makes_exactly_the_next_visit_time_out(make_client: Any) -> None:
+    client, robot = await make_client(auto_tap_probability=1.0)
+    stop = robot.known_destinations[1]
+    await client.post("/debug/no_show", params={"destination": stop.name})
+    body = {
+        "destinations": [stop.model_dump(), robot.known_destinations[0].model_dump()],
+        "mission_type": "delivery",
+        "loop_mission": False,
+    }
+
+    outcomes = []
+    for _ in range(2):
+        assert (await client.post("/execute_mission", json=body)).status_code == 200
+        while robot.occupied:
+            robot.step(1.0)
+        outcomes.append(robot.stop_log[-1].outcome)
+
+    assert outcomes == ["timed_out", "tapped"]
+    assert (await client.get("/debug/state")).json()["no_show"] == []
+
+
+async def test_simulated_customers_can_take_a_fixed_time_to_tap(make_client: Any) -> None:
+    client, robot = await make_client()
+    await client.post("/debug/auto_tap", params={"probability": 1, "after_s": 20})
+    body = {
+        "destinations": [d.model_dump() for d in robot.known_destinations[1::-1]],
+        "mission_type": "delivery",
+        "loop_mission": False,
+    }
+    assert (await client.post("/execute_mission", json=body)).status_code == 200
+    while robot.occupied:
+        robot.step(0.5)
+
+    (log,) = robot.stop_log
+    assert log.outcome == "tapped" and log.wait_left_s == pytest.approx(60 - 20, abs=0.5)
