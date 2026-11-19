@@ -1002,3 +1002,53 @@ async def test_an_http_planner_failure_ends_the_run_visibly_and_changes_nothing(
     assert await world.parcel_state(parcel) is ParcelState.AT_DEPOT
     alerts = [a.payload["code"] for a in await outbox_rows(world.session, "AdminAlertRaised")]
     assert alerts == ["planner_failed"]
+
+
+async def test_parcels_listed_on_the_return_stop_are_refused(world: World) -> None:
+    robot_id = await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    other = await world.parcel("B1")
+    building = await world.session.scalar(select(Building.id).where(Building.name.startswith("B1")))
+    await world.trigger()
+    sneaky = PlanResponse(
+        contract_version="0.1",
+        missions=[
+            MissionOut(
+                robot_id=str(robot_id),
+                stops=[
+                    StopOut(building=str(building), shelf="top", parcel_ids=[parcel]),
+                    StopOut(building="DEPOT", is_return=True, parcel_ids=[other]),
+                ],
+            )
+        ],
+    )
+
+    run = await world.plan(Scripted(sneaky))
+
+    assert run.status is PlanningRunStatus.REJECTED
+    assert any("planner_parcels_on_return_stop" in e for e in run.validation_errors)
+    assert uuid.UUID(other) in run.unassigned_parcel_ids
+    assert await world.parcel_state(parcel) is ParcelState.AT_DEPOT
+
+
+async def test_a_huge_planner_answer_is_stored_as_a_summary(world: World) -> None:
+    await world.robot("tr3-a")
+    await world.trigger()
+    chatty = PlanResponse(
+        contract_version="0.1",
+        missions=[],
+        unassigned_parcel_ids=[f"p-{i}" for i in range(30_000)],
+        meta={"debug": "x" * 50_000},
+    )
+    small = PlanResponse(contract_version="0.1", meta={"debug": "x" * 50_000})
+
+    big_run = await world.plan(Scripted(chatty))
+    big = big_run.response
+    await world.trigger()
+    small_run = await world.plan(Scripted(small))
+
+    assert big["truncated"] is True and big["unassigned_parcel_ids"] == 30_000
+    assert small_run.response["meta"] == {
+        "truncated": True,
+        "bytes": small_run.response["meta"]["bytes"],
+    }

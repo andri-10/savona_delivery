@@ -30,6 +30,14 @@ from app.workers.orchestrator import Orchestrator
 
 logger = logging.getLogger("app.workers")
 
+
+async def _log_planner_health(planner: HttpPlanner) -> None:
+    if await planner.health():
+        logger.info("Planner service at PLANNER_URL is healthy")
+    else:
+        logger.warning("Planner service at PLANNER_URL does not answer /health")
+
+
 WORKER_LOCK_ID = 4242
 # The active worker notices a lost lock within LOCK_CHECK_S + LOCK_CHECK_TIMEOUT_S; a standby
 # retries less often than that, so the two rarely overlap. (Not a fence: see dispatcher docs.)
@@ -125,11 +133,8 @@ async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -
         planned_timeout_s=settings.telemetry_planned_timeout_seconds,
     )
     planner = get_planner()
-    if isinstance(planner, HttpPlanner):  # tell the operator now, not at the first run
-        if await planner.health():
-            logger.info("Planner service at PLANNER_URL is healthy")
-        else:
-            logger.warning("Planner service at PLANNER_URL does not answer /health")
+    if isinstance(planner, HttpPlanner):  # tell the operator now, never delaying the worker
+        health_check = asyncio.create_task(_log_planner_health(planner))  # noqa: F841, RUF006
     orchestrator = Orchestrator(get_sessionmaker(), planner, get_robot_gateway(), settings)
     try:
         await asyncio.gather(

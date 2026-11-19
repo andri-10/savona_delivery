@@ -9,6 +9,7 @@ re-checks that robots are still idle and parcels still at the depot; stale parts
 """
 
 import asyncio
+import json
 import logging
 import math
 import time
@@ -285,7 +286,7 @@ async def _execute(
         started,
         status=status,
         request=request_json,
-        response=response.model_dump(mode="json"),
+        response=_stored_response(response),
         problems=outcome.problems,
         mission_ids=created,
         missions_planned=len(created) if not run.dry_run else len(outcome.accepted),
@@ -295,6 +296,30 @@ async def _execute(
         error=note,
         alert=AlertCode.plan_rejected if outcome.problems else None,
     )
+
+
+MAX_STORED_META_BYTES = 16 * 1024
+MAX_STORED_RESPONSE_BYTES = 256 * 1024
+
+
+def _stored_response(response: PlanResponse) -> dict[str, Any]:
+    """What the run keeps of the planner's answer: all of it when small, a summary when not (a
+    chatty planner would otherwise add megabytes per run, every rescan)."""
+    data = response.model_dump(mode="json")
+    meta_size = len(json.dumps(data.get("meta", {})))
+    if meta_size > MAX_STORED_META_BYTES:
+        data["meta"] = {"truncated": True, "bytes": meta_size}
+    size = len(json.dumps(data))
+    if size > MAX_STORED_RESPONSE_BYTES:
+        return {
+            "contract_version": response.contract_version[:10],
+            "truncated": True,
+            "bytes": size,
+            "missions": len(response.missions),
+            "charging": len(response.charging),
+            "unassigned_parcel_ids": len(response.unassigned_parcel_ids),
+        }
+    return data
 
 
 async def _load_run(sessions: SessionFactory, run_id: uuid.UUID) -> PlanningRun:
@@ -559,6 +584,8 @@ def _contract_problems(
         problems.append("planner_return_not_last")
     if rs.return_point is None or mission.stops[-1].building != rs.return_point.name:
         problems.append("planner_wrong_return_point")
+    if mission.stops[-1].parcel_ids:
+        problems.append("planner_parcels_on_return_stop")
     for s in mission.stops[:-1]:
         if s.building not in snap.buildings:
             problems.append("planner_unknown_building")

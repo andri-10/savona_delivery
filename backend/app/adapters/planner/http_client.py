@@ -9,12 +9,17 @@
 - PLANNER_TIMEOUT_S bounds the whole call; the orchestrator also cancels a run past it.
 - Optional `Authorization: Bearer <PLANNER_TOKEN>` (from .env, never logged). Redirects are not
   followed, so the token only goes to PLANNER_URL.
-- The answer must be JSON in the contract (`contract_version` "0.1") and at most 5 MB. Error
-  messages are fixed texts: nothing from the planner's answer is stored or logged.
+- The answer must be JSON in the contract (`contract_version` "0.1") and at most 5 MB
+  (uncompressed: we ask for `identity` encoding). Error messages are fixed texts; nothing from
+  a refused answer is stored or logged. A valid answer is stored with its run, size-bounded
+  (planning/service.py `_stored_response`).
+- No proxy from the environment (`trust_env=False`): the request and token go straight to
+  PLANNER_URL. Use https when PLANNER_URL is outside the host or the compose network.
 - A valid answer is still only a proposal: planning checks it and every mission passes
   `validate_mission()` before it can reach a robot.
 """
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -46,16 +51,19 @@ class HttpPlanner:
             timeout=self._timeout,
             transport=self._transport,
             follow_redirects=False,
-            headers=self._headers,
+            trust_env=False,
+            headers={**self._headers, "Accept-Encoding": "identity"},
         )
 
     async def plan(self, request: PlanRequest) -> PlanResponse:
         body = request.model_dump(mode="json")
         try:
-            async with self._client() as client:
-                async with client.stream("POST", f"{self._url}/plan", json=body) as res:
-                    status = res.status_code
-                    raw = await _read_limited(res)
+            async with (
+                self._client() as client,
+                client.stream("POST", f"{self._url}/plan", json=body) as res,
+            ):
+                status = res.status_code
+                raw = await _read_limited(res)
         except httpx.TimeoutException as exc:
             raise PlannerError("the planner did not answer in time") from exc
         except httpx.HTTPError as exc:
@@ -64,13 +72,17 @@ class HttpPlanner:
             raise PlannerError(f"the planner answered HTTP {status}")
         return parse_response(raw)
 
-    async def health(self) -> bool:
+    async def health(self, timeout_s: float = 5) -> bool:
+        """Status code only (the body is never read); any problem is just False."""
         try:
-            async with self._client() as client:
-                res = await client.get(f"{self._url}/health")
-        except httpx.HTTPError:
+            async with asyncio.timeout(timeout_s):
+                async with (
+                    self._client() as client,
+                    client.stream("GET", f"{self._url}/health") as res,
+                ):
+                    return res.status_code == 200
+        except Exception:
             return False
-        return res.status_code == 200
 
 
 async def _read_limited(res: httpx.Response) -> bytes:
@@ -91,10 +103,8 @@ def parse_response(raw: bytes) -> PlanResponse:
         raise PlannerError("the planner's answer is not JSON") from exc
     if not isinstance(data, dict):
         raise PlannerError("the planner's answer is not a JSON object")
-    version = data.get("contract_version")
-    if version != CONTRACT_VERSION:
-        shown = version[:10] if isinstance(version, str) else type(version).__name__
-        raise PlannerError(f"planner contract version {shown!r}, expected {CONTRACT_VERSION!r}")
+    if data.get("contract_version") != CONTRACT_VERSION:
+        raise PlannerError(f"the planner's contract version is not {CONTRACT_VERSION}")
     try:
         return PlanResponse.model_validate(data)
     except ValidationError as exc:

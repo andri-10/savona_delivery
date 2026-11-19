@@ -53,7 +53,7 @@ async def test_the_mock_answers_like_the_reference_planner(mock: httpx.AsyncClie
     [
         ("error", "answered HTTP 500"),
         ("malformed", "not JSON"),
-        ("wrong_version", "contract version '9.9'"),
+        ("wrong_version", "contract version is not 0.1"),
         ("wrong_shape", "does not match the contract"),
     ],
 )

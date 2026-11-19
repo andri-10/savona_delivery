@@ -1,8 +1,8 @@
 import re
-from urllib.parse import urlsplit
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -19,6 +19,10 @@ REPO_DIR = BACKEND_DIR.parent
 def plain_http_url(value: str) -> str | None:
     """The URL if it is plain http(s)://host[:port][/path], else None."""
     parts = urlsplit(value)
+    try:
+        parts.port  # noqa: B018  # raises on a bad port
+    except ValueError:
+        return None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return None
     if parts.username or parts.password or parts.query or parts.fragment:

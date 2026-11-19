@@ -115,7 +115,7 @@ Response:
 Our backend checks every proposed mission twice: when your answer arrives, and again right before the mission is sent to the robot, against the robot's live status. A mission that breaks a rule is refused as a whole; nothing is "repaired".
 
 1. The robot is in the request and `idle`, and it gets at most one mission per answer. Each parcel appears at most once in the whole answer.
-2. Stops are in driving order, and **the last stop is the return stop** (`is_return: true`, the depot destination).
+2. Stops are in driving order, and **the last stop is the return stop** (`is_return: true`, the depot destination, no parcels).
 3. **TR3:** 1 to `min(3, open_shelves)` delivery stops, each on its own shelf. Shelves follow the robot's manual: stop 1 is `top`, stop 2 is `middle`, stop 3 is `bottom`.
 4. Per shelf, at most `parcels_per_shelf` parcels and at most `max_shelf_kg` in total. The parcels must belong to that stop's building.
 5. **Locked parcels** (`requires_locked`) go only in a TR4's `locked` compartment. A TR4 locked mission has **exactly one delivery stop, for one customer**, because the door code is per mission. Open-shelf stops on a TR4 are refused for now.
@@ -150,7 +150,7 @@ Its debug switches make it misbehave, so you can see how the backend reacts:
 | `... "times": 1` | Only for the next request, then back to `normal` |
 | `GET /debug/state`, `POST /debug/reset` | Current mode and the number of `/plan` calls; back to normal |
 
-If `PLANNER_MOCK_TOKEN` is set (compose passes our `PLANNER_TOKEN`), `/plan` needs the bearer token.
+If `PLANNER_MOCK_TOKEN` is set (compose passes our `PLANNER_TOKEN`), `/plan` needs the bearer token. The debug switches need no token, so compose publishes the mock on `127.0.0.1:8100` only.
 
 ## 6. Point the backend at your service
 
@@ -163,7 +163,7 @@ PLANNER_TIMEOUT_S=30                     # raise it if your solver needs longer 
 PLANNER_TOKEN=<shared secret>            # optional; sent as "Authorization: Bearer ..."
 ```
 
-The URL must be plain `http(s)://host[:port][/path]`, without credentials or a query string. In docker compose the backend containers use `DOCKER_PLANNER_URL` (default `http://planner-mock:8100`) instead of `PLANNER_URL`:
+The URL must be plain `http(s)://host[:port][/path]`, without credentials or a query string. Use `https` when your service is not on the same host or compose network, especially with a token. Proxy variables (`HTTP_PROXY`, …) are ignored: we connect directly. We ask for uncompressed answers and refuse answers over 5 MB. We store your answer with the run, but if it is over 256 KB only a summary is kept, and a `meta` over 16 KB is replaced by its size. In docker compose the backend containers use `DOCKER_PLANNER_URL` (default `http://planner-mock:8100`) instead of `PLANNER_URL`:
 
 ```bash
 PLANNER_MODE=http DOCKER_PLANNER_URL=http://<your-host>:<port> docker compose up -d --build

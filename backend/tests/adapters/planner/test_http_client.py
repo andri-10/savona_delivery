@@ -74,7 +74,7 @@ async def test_no_token_no_authorization_header() -> None:
         (lambda r: httpx.Response(200, json=[1, 2]), "not a JSON object"),
         (
             lambda r: httpx.Response(200, json={"contract_version": "0.2", "missions": []}),
-            "contract version '0.2'",
+            "contract version is not 0.1",
         ),
         (
             lambda r: httpx.Response(200, json={"contract_version": "0.1", "missions": "x"}),
@@ -119,7 +119,13 @@ async def test_health() -> None:
 
 @pytest.mark.parametrize(
     "url",
-    ["ftp://planner:21", "planner:8100", "http://user:pw@planner:8100", "http://p:8100/?k=v"],
+    [
+        "ftp://planner:21",
+        "planner:8100",
+        "http://user:pw@planner:8100",
+        "http://p:8100/?k=v",
+        "http://planner:abc",
+    ],
 )
 def test_planner_url_must_be_plain_http(url: str) -> None:
     with pytest.raises(ValidationError):
@@ -131,3 +137,24 @@ def test_the_planner_token_is_a_redacted_secret() -> None:
 
     assert "tok-very-secret" not in repr(settings)
     assert "tok-very-secret" in settings.secret_values()
+
+
+async def test_health_never_raises_and_never_reads_the_body() -> None:
+    slow = Recorder(lambda r: httpx.ReadTimeout("slow", request=r))
+    weird = Recorder(lambda r: ValueError("anything at all"))
+
+    assert await planner(slow).health() is False
+    assert await planner(weird).health() is False
+
+
+async def test_the_client_ignores_proxy_settings_and_asks_for_uncompressed_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:3128")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.test:3128")
+    rec = Recorder(reference_answer)
+
+    await planner(rec).plan(example_request())
+
+    assert rec.calls[0].headers["accept-encoding"] == "identity"
+    assert planner(rec)._client()._trust_env is False

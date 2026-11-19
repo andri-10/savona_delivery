@@ -64,6 +64,7 @@ class Orchestrator:
         )
         async with self._sessions() as session:
             self._settled_at = await service.next_settled_at(session, self._settings)
+        self._level_change_at = None  # the EMS schedule may have changed: look it up again
         return run_id is not None
 
     async def _maybe_wake_for_settled_robot(self) -> None:
