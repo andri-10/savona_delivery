@@ -174,11 +174,14 @@ async def kpis(
             select(PlanningRun).where(PlanningRun.started_at >= start, PlanningRun.started_at < end)
         )
     )
-    # Planner execution time: runs that called the planner (skipped runs never do).
+    # Planner execution time: runs that called the planner (skipped runs never do; a FAILED run
+    # counts only when the planner itself failed, not an internal error before the call).
     durations = [
         float(r.duration_ms)
         for r in runs
-        if r.duration_ms is not None and r.status in PLANNER_CALLED
+        if r.duration_ms is not None
+        and r.status in PLANNER_CALLED
+        and not (r.status is PlanningRunStatus.FAILED and not (r.error or "").startswith("planner"))
     ]
     return KpisOut(
         **{"from": start},

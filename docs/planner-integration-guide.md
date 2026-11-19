@@ -179,7 +179,7 @@ After starting, check three things:
 All of this uses fake robots only.
 
 1. **Contract.** Validate your answers against `docs/planner-contract.schema.json`. Then send `docs/planner-contract.example.json`'s request to your `/plan` and compare with our answer.
-2. **Failure handling.** `backend/tests/adapters/planner/test_http_against_planner_mock.py` shows how our client reacts to a slow, failing or malformed planner. It uses `planner-mock`'s debug switches, so run it against the mock, not your service:
+2. **Failure handling.** `backend/tests/adapters/planner/test_http_against_planner_mock.py` shows how our client reacts to a slow, failing or malformed planner. It uses `planner-mock`'s debug switches, so run it against the mock, not your service (from `backend/`):
 
    ```bash
    PLANNER_MOCK_URL=http://localhost:8100 uv run pytest -q tests/adapters/planner/test_http_against_planner_mock.py
