@@ -100,14 +100,14 @@ async def seed_demo_users(session: AsyncSession, settings: Settings) -> list[Dem
     return accounts
 
 
-async def main() -> None:
+async def main(demo_users: bool = True) -> None:
     settings = get_settings()
     if settings.demo_password.get_secret_value() and len(settings.demo_password) < 10:
         raise SystemExit("error: DEMO_PASSWORD needs at least 10 characters")
     async with get_sessionmaker()() as session:
         destinations, buildings = await seed_campus(session)
         created, existing = await seed_robots(session)
-        accounts = await seed_demo_users(session, settings)
+        accounts = await seed_demo_users(session, settings) if demo_users else []
         await session.commit()
     await dispose_engine()
     print(
@@ -125,5 +125,11 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python -m app.seed")
+    parser.add_argument(
+        "--no-demo-users", action="store_true", help="campus and robots only (e2e scenario)"
+    )
     configure_logging(get_settings())
-    asyncio.run(main())
+    asyncio.run(main(demo_users=not parser.parse_args().no_demo_users))

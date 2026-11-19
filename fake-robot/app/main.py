@@ -209,10 +209,13 @@ def _add_debug_routes(app: FastAPI, robot: FakeRobot, offline: OfflineWindow) ->
     @app.post("/debug/auto_tap")
     async def auto_tap(
         probability: Annotated[float, Query(ge=0, le=1)],
-    ) -> dict[str, float]:
-        """Chance that a simulated customer taps at each stop (0 = only /debug/tap)."""
+        after_s: Annotated[float | None, Query(ge=0, le=3600)] = None,
+    ) -> dict[str, float | None]:
+        """Chance that a simulated customer taps at each stop (0 = only /debug/tap);
+        `after_s`: they tap exactly that long (simulated) after the robot arrived."""
         robot.auto_tap_probability = probability
-        return {"auto_tap_probability": probability}
+        robot.auto_tap_after_s = after_s
+        return {"auto_tap_probability": probability, "auto_tap_after_s": after_s}
 
     @app.post("/debug/time_scale")
     async def time_scale(value: Annotated[float, Query(ge=0, le=1000)]) -> dict[str, float]:

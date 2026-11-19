@@ -60,6 +60,8 @@ class FakeRobot:
     stop_log: list[StopLog] = field(default_factory=list)
     missions_received: int = 0
     auto_tap_probability: float = 0.0  # from settings; /debug/auto_tap changes it
+    # Simulated customers take exactly this long to come and tap (None: any time in the wait).
+    auto_tap_after_s: float | None = None
     # Destinations where the next simulated customer does not come (one-shot each): a stop
     # that times out on purpose, whatever the auto-tap probability.
     no_show: set[str] = field(default_factory=set)
@@ -88,6 +90,7 @@ class FakeRobot:
         self._tap_requested, self._auto_tap_at = False, None
         self.stop_log, self.missions_received = [], 0
         self.no_show, self.wrong_codes = set(), 0
+        self.auto_tap_after_s = None
         self.auto_tap_probability, self.time_scale = s.auto_tap_probability, s.time_scale
         self._rng = random.Random(s.seed)  # noqa: S311  # simulation, not security
         self._charge_if_docked()
@@ -251,11 +254,13 @@ class FakeRobot:
         self.wait_remaining = self.settings.wait_timeout_s
         self._tap_requested = False
         roll = self._rng.random()
-        self._auto_tap_at = (
-            self._rng.uniform(0.0, self.settings.wait_timeout_s)
-            if roll < self.auto_tap_probability
-            else None
-        )
+        timeout = self.settings.wait_timeout_s
+        if roll >= self.auto_tap_probability:
+            self._auto_tap_at = None
+        elif self.auto_tap_after_s is not None:
+            self._auto_tap_at = timeout - self.auto_tap_after_s  # <= 0: never in time
+        else:
+            self._auto_tap_at = self._rng.uniform(0.0, timeout)
         if target.name in self.no_show:
             self.no_show.discard(target.name)
             self._auto_tap_at = None  # nobody comes this time

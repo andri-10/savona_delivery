@@ -453,3 +453,19 @@ async def test_a_no_show_makes_exactly_the_next_visit_time_out(make_client: Any)
 
     assert outcomes == ["timed_out", "tapped"]
     assert (await client.get("/debug/state")).json()["no_show"] == []
+
+
+async def test_simulated_customers_can_take_a_fixed_time_to_tap(make_client: Any) -> None:
+    client, robot = await make_client()
+    await client.post("/debug/auto_tap", params={"probability": 1, "after_s": 20})
+    body = {
+        "destinations": [d.model_dump() for d in robot.known_destinations[1::-1]],
+        "mission_type": "delivery",
+        "loop_mission": False,
+    }
+    assert (await client.post("/execute_mission", json=body)).status_code == 200
+    while robot.occupied:
+        robot.step(0.5)
+
+    (log,) = robot.stop_log
+    assert log.outcome == "tapped" and log.wait_left_s == pytest.approx(60 - 20, abs=0.5)
