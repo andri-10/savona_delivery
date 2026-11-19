@@ -458,6 +458,7 @@ class Scenario:
         accepted = await self.fake(tr4, "POST", "/debug/tap", json={"code": code})
         if refused["tapped"] or not accepted["tapped"]:
             raise ScenarioFailed(f"keypad: wrong code {refused}, right code {accepted}")
+
         async def opened() -> dict[str, Any] | None:
             state: dict[str, Any] = await self.fake(tr4, "GET", "/debug/state")
             return state if state["door_opened"] else None  # on the robot's next tick
