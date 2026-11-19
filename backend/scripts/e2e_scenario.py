@@ -424,6 +424,7 @@ class Scenario:
 
         # 7. robots back, charging decision
         await self.robots_back(admin)
+        await self.kpis(admin)
         await self.charging_decision(admin)
         return self.passed
 
@@ -518,6 +519,16 @@ class Scenario:
         await self.until("robots back at the depot, IDLE, no open mission", back, 180)
         self.ok("robots returned to the depot (IDLE, every mission closed)")
 
+    async def kpis(self, admin: Account) -> None:
+        k = (await self.api("GET", "/admin/planning/kpis", admin)).json()
+        waiting = k["avg_waiting_time"]["overall_s"]
+        if k["parcels_delivered"] < 4 or not waiting or not k["fleet_travel_time_s"]:
+            raise ScenarioFailed(f"KPIs: {k}")
+        self.ok(
+            f"KPIs: {k['parcels_delivered']} delivered, waiting {waiting:.0f} s, "
+            f"fleet travel {k['fleet_travel_time_s']:.0f} s"
+        )
+
     async def charging_decision(self, admin: Account) -> None:
         since = (await self.api("GET", "/admin/planning/runs", admin)).json()["total"]
         robot = sorted(n for n in self.fakes if n.startswith("tr3"))[0]
@@ -561,8 +572,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mailpit", default=os.environ.get("E2E_MAILPIT_URL", Config.mailpit))
     parser.add_argument(
         "--fake-robots",
-        default=os.environ.get("FAKE_ROBOT_URLS", ",".join(Config.fake_robots)),
-        help="comma-separated fake robot URLs (never a real robot)",
+        default=os.environ.get("E2E_FAKE_ROBOT_URLS", ",".join(Config.fake_robots)),
+        help="comma-separated fake robot URLs, all of the fleet (never a real robot)",
     )
     args = parser.parse_args(argv)
     cfg = Config(

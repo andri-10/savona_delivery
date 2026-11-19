@@ -7,7 +7,8 @@ Opt-in, never against real robots:
         uv run pytest -q tests/scenarios/test_e2e_scenario.py
 
 It needs a clean database (no open mission, no parcel waiting) and the fake robots on
-localhost:18081-18083 (FAKE_ROBOT_URLS to change them). Do not run it together with
+localhost:18081-18083 (E2E_FAKE_ROBOT_URLS to change them: the whole fleet, unlike the
+FAKE_ROBOT_URLS of the other scenario tests). Do not run it together with
 tests/scenarios/test_fake_robot_scenarios.py: those freeze the fake robots' clocks.
 """
 
@@ -24,7 +25,7 @@ pytestmark = pytest.mark.skipif(not API, reason="set E2E_API_URL to run against 
 
 async def test_courier_to_customer_with_a_timeout_a_replan_and_a_charging_decision() -> None:
     assert API is not None
-    fakes = os.environ.get("FAKE_ROBOT_URLS")
+    fakes = os.environ.get("E2E_FAKE_ROBOT_URLS")
     cfg = Config(
         api=API.rstrip("/"),
         mailpit=os.environ.get("E2E_MAILPIT_URL", Config.mailpit),
@@ -34,4 +35,4 @@ async def test_courier_to_customer_with_a_timeout_a_replan_and_a_charging_decisi
 
     passed = await run(cfg)
 
-    assert len(passed) == 15, passed
+    assert len(passed) == 16, passed
