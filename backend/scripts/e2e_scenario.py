@@ -37,6 +37,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import urlsplit
@@ -94,6 +95,7 @@ class Scenario:
     def __init__(self, cfg: Config, http: httpx.AsyncClient) -> None:
         self.cfg, self.http = cfg, http
         self.started = time.monotonic()
+        self.started_at = datetime.now(UTC)  # only this scenario's planning runs count
         self.fakes: dict[str, str] = {}  # robot name → fake robot URL
         self.passed: list[str] = []
         self.run_tag = uuid.uuid4().hex[:6]
@@ -393,7 +395,12 @@ class Scenario:
         if not tr4 or (await self.fake(tr4, "GET", "/debug/state"))["model"] != "TR4":
             raise ScenarioFailed(f"the locked parcel is on {tr4}, not a TR4")
         runs = (await self.api("GET", "/admin/planning/runs", admin)).json()["items"]
-        planned = [r for r in runs if r["missions_planned"]]
+        since = self.started_at - timedelta(seconds=5)  # small margin for clock skew
+        planned = [
+            r
+            for r in runs
+            if r["missions_planned"] and datetime.fromisoformat(r["started_at"]) >= since
+        ]
         if not planned:
             raise ScenarioFailed("no planning run planned a mission")
         if {r["planner"] for r in planned} != {self.planner_mode}:
