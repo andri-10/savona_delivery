@@ -69,6 +69,15 @@ from app.modules.planning.validation import (
 
 logger = logging.getLogger("app.planning")
 
+
+def locked_deliveries_allowed(settings: Settings) -> bool:
+    """TODO(B1): how a real TR4 takes the door code is unknown (field name, keypad format). A
+    guessed TACTILE_ACCESS_CODE_FIELD that the robot ignores would send it off with a code the
+    customer cannot use, so locked parcels are planned on fake robots only until B1 is answered;
+    on real robots they wait AT_DEPOT (listed as unassigned on every run)."""
+    return settings.robot_mode == "fake"
+
+
 PLANNING_DISABLED = "planning disabled (PLANNING_ENABLED): planned only, nothing created"
 
 
@@ -364,7 +373,8 @@ async def _snapshot(
     usable = {
         str(p.id): p
         for p in parcels
-        if str(homes.get(p.customer_id)) in buildings
+        if (locked_deliveries_allowed(settings) or not p.requires_locked)
+        and str(homes.get(p.customer_id)) in buildings
         and not destinations[buildings[str(homes[p.customer_id])].destination_id].stale
     }
     depot = next((s.return_point for s in snaps.values() if s.return_point), None)

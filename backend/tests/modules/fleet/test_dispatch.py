@@ -260,6 +260,24 @@ async def test_a_locked_delivery_without_a_readable_code_is_never_sent(
     assert gw.sent == []
 
 
+async def test_locked_deliveries_are_refused_on_real_robots_until_b1(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    worker_sessions: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import get_settings
+
+    mission_id, _, _ = await delivery_mission(client, db_session, model="TR4", locked=True)
+    monkeypatch.setattr(get_settings(), "robot_mode", "lan")
+    gw = FakeGateway()
+
+    result = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
+
+    assert "access_code_unconfirmed" in {p.code for p in result.problems}
+    assert gw.sent == []
+
+
 async def test_open_deliveries_carry_no_code(
     client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
 ) -> None:

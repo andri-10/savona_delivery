@@ -34,4 +34,4 @@ async def test_courier_to_customer_with_a_timeout_a_replan_and_a_charging_decisi
 
     passed = await run(cfg)
 
-    assert len(passed) == 15
+    assert len(passed) == 15, passed

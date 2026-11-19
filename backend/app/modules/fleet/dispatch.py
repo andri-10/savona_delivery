@@ -38,6 +38,7 @@ from app.adapters.robots.base import (
 )
 from app.core import outbox
 from app.core.clock import clock
+from app.core.config import get_settings
 from app.core.events import SessionFactory
 from app.modules.customers import service as customers_service
 from app.modules.fleet import access_codes, service
@@ -167,6 +168,12 @@ async def _claim_once(
         problems = validate_mission(facts, status, plan, limits)
         if len(codes) > 1:  # one door, one code per mission (D13); validation allows one stop
             problems.append(Problem("access_code_mismatch", "One access code per mission"))
+        if codes and get_settings().robot_mode != "fake":
+            # TODO(B1): the real TR4 code field is unconfirmed; never drive off with a code the
+            # robot may have ignored (planning does not offer locked parcels there either).
+            problems.append(
+                Problem("access_code_unconfirmed", "TR4 access codes need blocker B1 answered")
+            )
         if await repo.open_mission_id(session, robot.id, other_than=mission.id):
             problems.append(Problem("robot_has_active_mission", "The robot has another mission"))
         if problems:

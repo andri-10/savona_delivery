@@ -424,13 +424,14 @@ async def test_the_tr4_keypad_opens_only_with_the_mission_code(make_client: Any)
     while robot.wait_remaining <= 0:
         robot.step(1.0)
 
+    none = await client.post("/debug/tap")
     wrong = await client.post("/debug/tap", json={"code": "654321"})
     right = await client.post("/debug/tap", json={"code": "123456"})
     robot.step(0.5)
 
-    assert (wrong.json(), right.json()) == ({"tapped": False}, {"tapped": True})
+    assert [r.json()["tapped"] for r in (none, wrong, right)] == [False, False, True]
     state = (await client.get("/debug/state")).json()
-    assert state["door_opened"] is True and state["wrong_codes"] == 1
+    assert state["door_opened"] is True and state["wrong_codes"] == 2
     assert "123456" not in str(state)
 
 

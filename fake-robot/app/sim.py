@@ -175,12 +175,13 @@ class FakeRobot:
 
     def tap(self, code: str | None = None) -> bool:
         """The customer taps "go" on the screen. Only meaningful while waiting at a stop.
-        `code`: what the customer typed on a TR4 keypad; a wrong one leaves the door shut
-        (no code given: the keypad is skipped, as the older tests do)."""
+        `code`: what the customer typed on a TR4 keypad; a missing or wrong one leaves the door
+        shut. (Simulated auto-tap customers know the code.)"""
         if self.wait_remaining <= 0:
             return False
-        keypad = self.access_code is not None and code is not None
-        if keypad and not hmac.compare_digest(str(code).encode(), str(self.access_code).encode()):
+        if self.access_code is not None and not hmac.compare_digest(
+            (code or "").encode(), self.access_code.encode()
+        ):
             self.wrong_codes += 1
             return False
         self._tap_requested = True

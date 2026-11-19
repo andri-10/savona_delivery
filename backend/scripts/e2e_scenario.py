@@ -4,7 +4,8 @@
     cd backend && uv run python scripts/e2e_scenario.py
 
 What it does, all through the public API, Mailpit and the fake robots' /debug endpoints:
- 1. preflight: the API runs ROBOT_MODE=fake, every fake robot answers /debug/state, no other
+ 1. preflight: the API and worker containers run ROBOT_MODE=fake (checked before anything is
+    written), the robots in the DB are exactly the fake robots answering /debug/state, no other
     parcels wait and no mission is open (use a clean database: see docs/PROGRESS.md);
     seeds campus + robots (`app.seed --no-demo-users`) and creates a throwaway admin with the
     CLI (random password, kept in memory)
@@ -120,7 +121,9 @@ class Scenario:
         res = await self.http.request(method, f"{self.cfg.api}/api/v1{path}", headers=headers, **kw)
         wanted = (expect,) if isinstance(expect, int) else expect
         if res.status_code not in wanted:
-            raise ScenarioFailed(f"{method} {path}: {res.status_code} {res.text[:300]}")
+            # Never echo an access-code answer: it would carry the TR4 code.
+            body = "(body withheld)" if path.endswith("/access-code") else res.text[:300]
+            raise ScenarioFailed(f"{method} {path}: {res.status_code} {body}")
         return res
 
     async def until(
@@ -167,7 +170,19 @@ class Scenario:
                 raise ScenarioFailed(f"{url} has no /debug/state: not a fake robot")
             self.fakes[res.json()["robot_id"]] = url
         await self.http.get(f"{self.cfg.mailpit}/api/v1/messages", params={"limit": 1})
-        self.ok(f"preflight: API up, fake robots {sorted(self.fakes)}, Mailpit up")
+        # Before writing anything: both processes that could reach a robot run in fake mode
+        # (the worker dispatches; the API only reads). A worker outside compose is not seen
+        # here: do not run one next to the stack.
+        for service in ("backend", "worker"):
+            mode = (
+                await self.compose(
+                    "exec", "-T", service, "python", "-c",
+                    "from app.core.config import get_settings; print(get_settings().robot_mode)",
+                )
+            ).strip()  # fmt: skip
+            if mode != "fake":
+                raise ScenarioFailed(f"the {service} container runs ROBOT_MODE={mode}: fake only")
+        self.ok(f"preflight: API up, backend + worker in fake mode, fakes {sorted(self.fakes)}")
 
         await self.compose("exec", "-T", "backend", "python", "-m", "app.seed", "--no-demo-users")
         admin = Account(f"e2e-admin-{self.run_tag}@example.org", secrets.token_urlsafe(16))
@@ -182,8 +197,8 @@ class Scenario:
             raise ScenarioFailed(f"the API runs ROBOT_MODE={system['robot_mode']}: fake only")
         robots = (await self.api("GET", "/admin/robots", admin)).json()["items"]
         names = {r["name"] for r in robots}
-        if not set(self.fakes) <= names:
-            raise ScenarioFailed(f"robots {sorted(names)} do not match fakes {sorted(self.fakes)}")
+        if names != set(self.fakes):  # planning could otherwise pick a robot we do not watch
+            raise ScenarioFailed(f"robots {sorted(names)} are not exactly {sorted(self.fakes)}")
         held = [r["name"] for r in robots if r["on_hold"]]
         if held:
             raise ScenarioFailed(f"robots on hold {held}: use a clean database")

@@ -56,6 +56,36 @@ def test_prod_refuses_placeholder_secrets() -> None:
         )
 
 
+@pytest.mark.parametrize("mode", ["lan", "cloud"])
+def test_real_robots_refuse_placeholder_secrets_even_in_dev(mode: str) -> None:
+    """A field-test machine left on APP_ENV=dev must not run with derivable secrets."""
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            app_env="dev",
+            robot_mode=mode,
+            jwt_secret=SecretStr("x" * 64),
+            fernet_key=SecretStr("change-me-generate-with-python-cryptography-fernet"),
+        )
+
+
+def test_the_dev_fernet_fallback_is_for_fake_robots_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core import crypto
+
+    dev = Settings(_env_file=None, app_env="dev", fernet_key=SecretStr("not-a-key"))
+    real = dev.model_copy(update={"robot_mode": "lan"})  # as if validation were bypassed
+    try:
+        monkeypatch.setattr(crypto, "get_settings", lambda: dev)
+        crypto._key.cache_clear()
+        assert crypto.decrypt(crypto.encrypt("123456")) == "123456"
+        monkeypatch.setattr(crypto, "get_settings", lambda: real)
+        crypto._key.cache_clear()
+        with pytest.raises(ValueError):
+            crypto.encrypt("123456")
+    finally:
+        crypto._key.cache_clear()
+
+
 def test_prod_accepts_generated_secrets() -> None:
     settings = Settings(
         _env_file=None,

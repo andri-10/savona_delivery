@@ -56,6 +56,8 @@ async def test_demo_password_from_the_environment_and_never_in_prod(
     prod = fixed.model_copy(update={"app_env": "prod"})
 
     assert await seed_demo_users(db_session, prod) == []
+    real_robots = fixed.model_copy(update={"robot_mode": "lan"})
+    assert await seed_demo_users(db_session, real_robots) == []
     accounts = await seed_demo_users(db_session, fixed)
     await db_session.commit()
 

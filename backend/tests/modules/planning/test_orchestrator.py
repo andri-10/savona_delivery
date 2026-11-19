@@ -507,6 +507,18 @@ async def test_a_locked_parcel_is_planned_on_the_tr4_with_one_access_code(world:
     assert code.code_encrypted and code.code_encrypted not in stored
 
 
+async def test_locked_parcels_wait_on_real_robots_until_b1(world: World) -> None:
+    await world.robot("tr4-a", "TR4")
+    locked = await world.parcel("B2", requires_locked=True)
+    await world.trigger()
+
+    run = await world.plan(robot_mode="lan", planning_enabled=True)
+
+    assert locked not in {p["id"] for p in run.request["parcels"]}
+    assert uuid.UUID(locked) in run.unassigned_parcel_ids
+    assert await world.parcel_state(locked) is ParcelState.AT_DEPOT
+
+
 async def test_the_same_refusal_alerts_once_not_at_every_run(world: World) -> None:
     robot_id = await world.robot("tr3-a")
     heavy = await world.parcel("B1", weight_kg=12.0)  # too heavy for a TR3 shelf

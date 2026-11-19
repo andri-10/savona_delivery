@@ -2,7 +2,8 @@
 
 Loads the campus map (robot destinations + buildings) so customer sign-up works on a fresh
 database, the demo fleet from ROBOTS_CONFIG (2 x TR3 + 1 x TR4 on the docker fake robots
-unless a local robots.yaml says otherwise) and one verified demo account per role (not in prod).
+unless a local robots.yaml says otherwise) and one verified demo account per role (only with
+fake robots, never in prod).
 Existing robots and accounts are never overwritten.
 
 Demo passwords come from DEMO_PASSWORD in `.env`; without it each new account gets a random
@@ -78,8 +79,8 @@ class DemoAccount:
 
 async def seed_demo_users(session: AsyncSession, settings: Settings) -> list[DemoAccount]:
     """One verified account per role; the customer lives in the first campus building.
-    Needs the campus (seed_campus). Nothing in prod."""
-    if settings.app_env == "prod":
+    Needs the campus (seed_campus). Nothing in prod or with real robots."""
+    if settings.app_env == "prod" or settings.robot_mode != "fake":
         return []
     building_name = load_campus_map()["buildings"][0]["name"]
     building_id = await customers_service.building_id_by_name(session, building_name)
