@@ -1920,6 +1920,11 @@ export interface components {
             robot_id?: string | null;
             /** Mission Id */
             mission_id?: string | null;
+            /**
+             * Access Code Url
+             * @description TR4 deliveries: the API path where the owner fetches the door code (GET /customer/parcels/{id}/access-code). Never the code itself.
+             */
+            access_code_url?: string | null;
         };
         /**
          * NotificationType

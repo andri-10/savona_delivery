@@ -211,6 +211,7 @@ class ParcelBrief:
     courier_company: str
     state: ParcelState
     customer_id: uuid.UUID | None
+    requires_locked: bool
 
 
 async def brief(session: AsyncSession, parcel_id: uuid.UUID) -> ParcelBrief | None:
@@ -223,6 +224,7 @@ async def brief(session: AsyncSession, parcel_id: uuid.UUID) -> ParcelBrief | No
         courier_company=parcel.courier_company,
         state=parcel.state,
         customer_id=parcel.customer_id,
+        requires_locked=parcel.requires_locked,
     )
 
 

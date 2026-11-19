@@ -8611,6 +8611,18 @@
               }
             ],
             "title": "Mission Id"
+          },
+          "access_code_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access Code Url",
+            "description": "TR4 deliveries: the API path where the owner fetches the door code (GET /customer/parcels/{id}/access-code). Never the code itself."
           }
         },
         "type": "object",

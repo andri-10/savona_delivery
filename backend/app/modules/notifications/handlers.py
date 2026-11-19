@@ -5,19 +5,25 @@ before acting and dedupe through `Notification.dedupe_key`, so a redelivered or 
 never creates a second notification.
 """
 
+import uuid
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.notify.base import EmailMessage
+from app.core.clock import clock
 from app.core.events import HandlerContext, handles
 from app.modules.customers import service as customers_service
+from app.modules.fleet import assignments
 from app.modules.fleet.events import (
     BatteryLow,
     MissionAborted,
     MissionDispatchFailed,
     MissionRejected,
+    RobotArrivedAtStop,
     RobotError,
     RobotOffline,
 )
+from app.modules.fleet.schemas import Shelf
 from app.modules.identity import service as identity_service
 from app.modules.notifications import repository as repo
 from app.modules.notifications import service
@@ -26,6 +32,10 @@ from app.modules.notifications.schemas import AlertCode, NotificationPayload, No
 from app.modules.parcels import service as parcels_service
 from app.modules.parcels.events import ParcelLinkedToCustomer, ParcelRemoved, ParcelStateChanged
 from app.modules.parcels.schemas import ParcelState
+
+# Where the owner fetches a TR4 door code (the only place it is shown).
+ACCESS_CODE_URL = "/api/v1/customer/parcels/{parcel_id}/access-code"
+SHELF_NAMES = {Shelf.top: "top", Shelf.middle: "middle", Shelf.bottom: "bottom"}
 
 EMAIL_FOOTER = (
     "\n\nYou get these emails because email notifications are on in your profile. "
@@ -78,10 +88,107 @@ async def notify_parcel_state(
             dedupe_key=f"parcel_failed:{ctx.event_id}",  # one per failed attempt
             payload=NotificationPayload(parcel_id=parcel.id),
         )
-    # OUT_FOR_DELIVERY ("on its way") and DELIVERED come with planning (P4). The TR4 access
-    # code itself never goes into a notification, email, outbox payload or stream message:
-    # they are stored, replayed and mailed. The text only says the code can be viewed in the
-    # app (GET /customer/parcels/{id}/access-code).
+    elif event.to_state == ParcelState.OUT_FOR_DELIVERY:
+        await _notify_on_its_way(session, parcel, ctx.event_id)
+    elif event.to_state == ParcelState.DELIVERED:
+        user_id = await customers_service.user_id_for_customer(session, event.customer_id)
+        if user_id is None:
+            return
+        await service.create(
+            session,
+            user_id=user_id,
+            type_=NotificationType.parcel_delivered,
+            title="Parcel delivered",
+            body=f"You collected parcel {parcel.tracking_code} from the robot. Thank you!",
+            dedupe_key=f"parcel_delivered:{parcel.id}",
+            payload=NotificationPayload(parcel_id=parcel.id),
+        )
+    # The TR4 access code itself never goes into a notification, email, outbox payload or
+    # stream message: they are stored, replayed and mailed. The text only says the code can be
+    # viewed in the app; the payload carries the endpoint (GET .../access-code).
+
+
+async def _notify_on_its_way(
+    session: AsyncSession, parcel: parcels_service.ParcelBrief, event_id: int
+) -> None:
+    """EV-2 / CU-3: the robot left the depot with the parcel (one per delivery attempt)."""
+    if parcel.customer_id is None:
+        return
+    user_id = await customers_service.user_id_for_customer(session, parcel.customer_id)
+    if user_id is None:
+        return
+    a = (await assignments.for_parcels(session, [parcel.id], now=clock.now())).get(parcel.id)
+    robot = f"Robot {a.robot_name}" if a else "A robot"
+    if parcel.requires_locked:
+        body = (
+            f"{robot} is bringing parcel {parcel.tracking_code} to your building in its locked "
+            "compartment. Open the parcel in the app to see the door code."
+        )
+    else:
+        shelf = SHELF_NAMES.get(a.shelf) if a and a.shelf else None
+        where = f" on its {shelf} shelf" if shelf else ""
+        body = f"{robot} is bringing parcel {parcel.tracking_code} to your building{where}."
+    await service.create(
+        session,
+        user_id=user_id,
+        type_=NotificationType.parcel_on_its_way,
+        title="Your parcel is on its way",
+        body=body + " We will tell you when it arrives.",
+        dedupe_key=f"parcel_on_its_way:{event_id}",  # one per attempt
+        payload=NotificationPayload(
+            parcel_id=parcel.id,
+            robot_id=a.robot_id if a else None,
+            mission_id=a.mission_id if a else None,
+            access_code_url=ACCESS_CODE_URL.format(parcel_id=parcel.id)
+            if parcel.requires_locked
+            else None,
+        ),
+    )
+
+
+@handles(RobotArrivedAtStop)
+async def notify_robot_at_stop(
+    session: AsyncSession, event: RobotArrivedAtStop, ctx: HandlerContext
+) -> None:
+    """The robot waits at the customer's building (a limited time, B8): go and collect."""
+    for parcel_id in event.parcel_ids:
+        await _notify_at_stop(session, event, parcel_id)
+
+
+async def _notify_at_stop(
+    session: AsyncSession, event: RobotArrivedAtStop, parcel_id: uuid.UUID
+) -> None:
+    parcel = await parcels_service.brief(session, parcel_id)
+    if parcel is None or parcel.customer_id is None:
+        return
+    if parcel.state is not ParcelState.OUT_FOR_DELIVERY:
+        return  # already collected or failed: a late redelivery says nothing
+    user_id = await customers_service.user_id_for_customer(session, parcel.customer_id)
+    if user_id is None:
+        return
+    a = (await assignments.for_parcels(session, [parcel.id], now=clock.now())).get(parcel.id)
+    if parcel.requires_locked:
+        how = "Enter the door code shown in the app on the robot's keypad."
+    else:
+        shelf = SHELF_NAMES.get(a.shelf) if a and a.shelf else None
+        how = f"Take it from the {shelf} shelf." if shelf else "Take it from the robot."
+    await service.create(
+        session,
+        user_id=user_id,
+        type_=NotificationType.robot_at_stop,
+        title="The robot is at your building",
+        body=f"Parcel {parcel.tracking_code} is waiting for you at the entrance. {how} The robot "
+        "waits only a few minutes.",
+        dedupe_key=f"robot_at_stop:{event.mission_id}:{event.stop_seq}:{parcel.id}",
+        payload=NotificationPayload(
+            parcel_id=parcel.id,
+            robot_id=event.robot_id,
+            mission_id=event.mission_id,
+            access_code_url=ACCESS_CODE_URL.format(parcel_id=parcel.id)
+            if parcel.requires_locked
+            else None,
+        ),
+    )
 
 
 @handles(ParcelLinkedToCustomer)

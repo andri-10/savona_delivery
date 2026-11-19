@@ -65,7 +65,7 @@ async def for_parcels(
     parcel_ids: Sequence[uuid.UUID],
     *,
     now: datetime,
-    eta: EtaModel,
+    eta: EtaModel | None = None,
     open_only: bool = True,
 ) -> dict[uuid.UUID, Assignment]:
     """The parcel's open mission (`open_only`), else its most recent one."""
@@ -88,7 +88,7 @@ async def for_parcels(
         return {}
 
     moving = {m.id for _, m, _ in latest.values() if m.state in DEPARTED}
-    routes = await _routes(session, moving)
+    routes = await _routes(session, moving) if eta is not None else {}
     out: dict[uuid.UUID, Assignment] = {}
     for parcel_id, (stop, mission, robot) in latest.items():
         out[parcel_id] = Assignment(
@@ -106,7 +106,7 @@ async def for_parcels(
             arrived_at=stop.arrived_at,
             left_at=stop.left_at,
             eta=_eta(stop, robot, routes.get(mission.id, []), now, eta)
-            if mission.id in moving
+            if eta is not None and mission.id in moving
             else None,
         )
     return out
