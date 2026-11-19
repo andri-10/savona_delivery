@@ -24,7 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.planner.base import PlannerClient
+from app.adapters.planner.base import PlannerClient, PlannerError
 from app.adapters.planner.schemas import (
     CONTRACT_VERSION,
     BuildingIn,
@@ -231,8 +231,13 @@ async def _execute(
         response = await asyncio.wait_for(
             planner.plan(snap.request), timeout=settings.planner_timeout_s
         )
-    except Exception as exc:  # planner error or timeout: nothing changes
-        reason = "timed out" if isinstance(exc, TimeoutError) else f"error ({type(exc).__name__})"
+    except Exception as exc:  # planner error or timeout: nothing changes, never retried here
+        if isinstance(exc, TimeoutError):
+            reason = "timed out"
+        elif isinstance(exc, PlannerError):
+            reason = f"failed: {exc}"  # fixed texts (http_client.py), never the planner's answer
+        else:
+            reason = f"error ({type(exc).__name__})"
         logger.warning("Planner %s: %s", planner.name, reason)
         await _finish(
             sessions,

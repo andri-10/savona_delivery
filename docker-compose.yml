@@ -15,6 +15,11 @@ x-backend: &backend
     SMTP_PORT: "1025"
     # Telemetry must know how fast the fake robots' clocks run (ignored unless ROBOT_MODE=fake).
     TELEMETRY_ROBOT_TIME_SCALE: ${FAKE_ROBOT_TIME_SCALE:-10}
+    # Planner: PLANNER_MODE from the shell or .env (reference | http). In containers the HTTP
+    # planner is planner-mock unless DOCKER_PLANNER_URL names another service (the PhD
+    # student's); PLANNER_TOKEN comes from .env.
+    PLANNER_MODE: ${PLANNER_MODE:-reference}
+    PLANNER_URL: ${DOCKER_PLANNER_URL:-http://planner-mock:8100}
     # Trust X-Forwarded-For only from private (docker) addresses, i.e. nginx, so login throttling
     # sees the real client IP. In production publish only nginx, not :8000.
     FORWARDED_ALLOW_IPS: "172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
@@ -109,6 +114,24 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+
+  # Stand-in for the PhD student's planner (the reference planner over HTTP, with debug switches):
+  #   PLANNER_MODE=http docker compose --profile planner-mock up -d --build
+  planner-mock:
+    build:
+      context: .
+      dockerfile: planner-mock/Dockerfile
+    image: savona-delivery/planner-mock:dev
+    profiles: ["planner-mock"]
+    environment:
+      PLANNER_MOCK_TOKEN: ${PLANNER_TOKEN:-}
+    ports:
+      - "8100:8100"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8100/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
   frontend:
     build: ./frontend

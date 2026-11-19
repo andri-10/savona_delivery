@@ -69,6 +69,7 @@ class Config:
     )
     compose: tuple[str, ...] = ("docker", "compose")
     timeout_s: float = 600
+    planner: str | None = None  # expected PLANNER_MODE (reference | http); None: whatever runs
     log: Callable[[str], None] = print
 
 
@@ -96,6 +97,7 @@ class Scenario:
         self.fakes: dict[str, str] = {}  # robot name → fake robot URL
         self.passed: list[str] = []
         self.run_tag = uuid.uuid4().hex[:6]
+        self.planner_mode = "?"
 
     # ---------- plumbing ----------
 
@@ -195,6 +197,9 @@ class Scenario:
         system = (await self.api("GET", "/admin/system", admin)).json()
         if system["robot_mode"] != "fake":
             raise ScenarioFailed(f"the API runs ROBOT_MODE={system['robot_mode']}: fake only")
+        self.planner_mode = system["planner_mode"]
+        if self.cfg.planner and self.planner_mode != self.cfg.planner:
+            raise ScenarioFailed(f"PLANNER_MODE is {self.planner_mode}, not {self.cfg.planner}")
         robots = (await self.api("GET", "/admin/robots", admin)).json()["items"]
         names = {r["name"] for r in robots}
         if names != set(self.fakes):  # planning could otherwise pick a robot we do not watch
@@ -388,9 +393,15 @@ class Scenario:
         if not tr4 or (await self.fake(tr4, "GET", "/debug/state"))["model"] != "TR4":
             raise ScenarioFailed(f"the locked parcel is on {tr4}, not a TR4")
         runs = (await self.api("GET", "/admin/planning/runs", admin)).json()["items"]
-        if not any(r["missions_planned"] for r in runs):
+        planned = [r for r in runs if r["missions_planned"]]
+        if not planned:
             raise ScenarioFailed("no planning run planned a mission")
-        self.ok(f"planning ran, missions dispatched to the fake robots (locked parcel on {tr4})")
+        if {r["planner"] for r in planned} != {self.planner_mode}:
+            raise ScenarioFailed(f"runs used {[r['planner'] for r in planned]}")
+        self.ok(
+            f"planning ran ({self.planner_mode} planner), missions dispatched to the fake robots "
+            f"(locked parcel on {tr4})"
+        )
 
         # 5. "on its way" + the TR4 code
         await self.check_on_its_way(orders)
@@ -532,7 +543,12 @@ class Scenario:
     async def charging_decision(self, admin: Account) -> None:
         since = (await self.api("GET", "/admin/planning/runs", admin)).json()["total"]
         robot = sorted(n for n in self.fakes if n.startswith("tr3"))[0]
-        await self.fake(robot, "POST", "/debug/battery", params={"pct": 15})
+        # Below e_min of the level in force now (L(t) follows the EMS schedule) and below the
+        # battery-low line, so the BatteryLow event triggers a run that decides to charge.
+        energy = (await self.api("GET", "/admin/energy", admin)).json()
+        level, e_min = energy["current_level"], energy["current_threshold"]["e_min_pct"]
+        pct = max(1.0, min(15.0, e_min - 1))
+        await self.fake(robot, "POST", "/debug/battery", params={"pct": pct})
 
         async def decided() -> dict[str, Any] | None:
             page = (await self.api("GET", "/admin/planning/runs", admin)).json()
@@ -545,7 +561,8 @@ class Scenario:
         finally:
             await self.fake(robot, "POST", "/debug/battery", params={"pct": 100})
         self.ok(
-            f"{robot} at 15 %: planning run {run['status']} recorded "
+            f"{robot} at {pct:g} % (L(t)={level}, e_min {e_min:g} %): planning run "
+            f"{run['status']} recorded "
             f"{run['charging_decisions']} charging decision(s) (sending stays gated by B3)"
         )
 
@@ -575,11 +592,18 @@ def main(argv: list[str] | None = None) -> int:
         default=os.environ.get("E2E_FAKE_ROBOT_URLS", ",".join(Config.fake_robots)),
         help="comma-separated fake robot URLs, all of the fleet (never a real robot)",
     )
+    parser.add_argument(
+        "--planner",
+        choices=("reference", "http"),
+        default=os.environ.get("E2E_PLANNER") or None,
+        help="fail unless the stack runs this PLANNER_MODE",
+    )
     args = parser.parse_args(argv)
     cfg = Config(
         api=args.api.rstrip("/"),
         mailpit=args.mailpit.rstrip("/"),
         fake_robots=tuple(u.strip().rstrip("/") for u in args.fake_robots.split(",") if u.strip()),
+        planner=args.planner,
     )
     try:
         passed = asyncio.run(run(cfg))

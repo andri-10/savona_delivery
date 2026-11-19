@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urlsplit
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -13,6 +14,16 @@ _RESERVED_MISSION_KEYS = {"destinations", "mission_type", "loop_mission"}
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_DIR = BACKEND_DIR.parent
+
+
+def plain_http_url(value: str) -> str | None:
+    """The URL if it is plain http(s)://host[:port][/path], else None."""
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    if parts.username or parts.password or parts.query or parts.fragment:
+        return None
+    return value
 
 
 class Settings(BaseSettings):
@@ -116,7 +127,8 @@ class Settings(BaseSettings):
     # planner
     planner_mode: Literal["reference", "http"] = "reference"
     planner_url: str = "http://localhost:8100"
-    planner_timeout_s: float = 30
+    planner_timeout_s: float = Field(default=30, gt=0, le=300)
+    planner_token: SecretStr = SecretStr("")  # optional bearer token for PLANNER_URL
     planner_debounce_s: float = 2
     # Planning may create missions (else every run is a dry run). None = only with fake robots:
     # with real robots someone must switch it on deliberately.
@@ -161,6 +173,14 @@ class Settings(BaseSettings):
         if isinstance(value, str) and (not value.strip() or value.lstrip().startswith("#")):
             return None
         return value
+
+    @field_validator("planner_url")
+    @classmethod
+    def _planner_url_is_http(cls, value: str) -> str:
+        url = plain_http_url(value)
+        if url is None:
+            raise ValueError("PLANNER_URL must be an http(s) URL without credentials or query")
+        return value.rstrip("/")
 
     @field_validator("tactile_access_code_field")
     @classmethod
@@ -243,6 +263,7 @@ class Settings(BaseSettings):
             self.fernet_key,
             self.smtp_password,
             self.demo_password,
+            self.planner_token,
             self.tactile_token_tr3_1,
             self.tactile_token_tr3_2,
             self.tactile_token_tr4_1,

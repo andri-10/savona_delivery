@@ -5,6 +5,7 @@ import uuid
 from datetime import time, timedelta
 from typing import Any
 
+import httpx
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select, update
@@ -927,3 +928,77 @@ async def test_a_robot_still_settling_is_planned_as_soon_as_it_has_settled(world
     assert await orchestrator.step(debounce=False) is True
 
     assert len(await world.missions()) == 1
+
+
+# ---------- PLANNER_MODE=http ----------
+
+
+def _http_planner(world: World, respond: Any, calls: list[httpx.Request]) -> Any:
+    from app.adapters.planner.http_client import HttpPlanner
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        result = respond(request)
+        if isinstance(result, Exception):
+            raise result
+        return result  # type: ignore[no-any-return]
+
+    cfg = world.settings.model_copy(update={"planner_url": "http://planner.test:8100"})
+    return HttpPlanner(cfg, transport=httpx.MockTransport(handler))
+
+
+async def test_an_http_planner_plans_like_the_reference_one(world: World) -> None:
+    from app.adapters.planner import reference
+    from app.adapters.planner.schemas import PlanRequest
+
+    await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    await world.trigger()
+    calls: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        plan = reference.plan(PlanRequest.model_validate_json(request.content))
+        return httpx.Response(200, json=plan.model_dump(mode="json"))
+
+    run = await world.plan(_http_planner(world, answer, calls))
+
+    assert (run.status, run.planner, run.missions_planned) == (
+        PlanningRunStatus.SUCCEEDED,
+        "http",
+        1,
+    )
+    assert len(calls) == 1
+    assert await world.parcel_state(parcel) is ParcelState.ASSIGNED
+
+
+@pytest.mark.parametrize(
+    ("respond", "error"),
+    [
+        (lambda r: httpx.Response(503), "planner failed: the planner answered HTTP 503"),
+        (
+            lambda r: httpx.ReadTimeout("slow", request=r),
+            "planner failed: the planner did not answer in time",
+        ),
+        (
+            lambda r: httpx.Response(200, text="{not json"),
+            "planner failed: the planner's answer is not JSON",
+        ),
+    ],
+    ids=["503", "timeout", "malformed"],
+)
+async def test_an_http_planner_failure_ends_the_run_visibly_and_changes_nothing(
+    world: World, respond: Any, error: str
+) -> None:
+    await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    await world.trigger()
+    calls: list[httpx.Request] = []
+
+    run = await world.plan(_http_planner(world, respond, calls))
+
+    assert (run.status, run.error) == (PlanningRunStatus.FAILED, error)
+    assert len(calls) == 1  # never retried within the run
+    assert await world.missions() == []
+    assert await world.parcel_state(parcel) is ParcelState.AT_DEPOT
+    alerts = [a.payload["code"] for a in await outbox_rows(world.session, "AdminAlertRaised")]
+    assert alerts == ["planner_failed"]
