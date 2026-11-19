@@ -458,7 +458,7 @@ export interface paths {
         };
         /**
          * TR4 door code: owner only, only after the robot departed
-         * @description 404 for other customers' parcels, open-shelf parcels, before `MissionStarted`, and after delivery or the end of the mission (whichever is first), so the response never reveals whether a code exists. Sent with `Cache-Control: no-store`. This is the only endpoint that returns the code (not in notifications, emails, streams or admin views).
+         * @description 404 for other customers' parcels, open-shelf parcels, before the robot departed (mission DISPATCHED), and once the robot left the stop or the mission ended, so the response never reveals whether a code exists. Sent with `Cache-Control: no-store`. This is the only endpoint that returns the code (not in notifications, emails, streams or admin views).
          */
         get: operations["customer_get_access_code"];
         put?: never;
@@ -979,7 +979,7 @@ export interface components {
             code: string;
             /**
              * Expires At
-             * @description Expires at delivery or when the mission ends, whichever is first
+             * @description Null while the code is valid: it expires when the robot leaves the stop or the mission ends (the endpoint then answers 404)
              */
             expires_at: string | null;
         };

@@ -169,6 +169,23 @@ class MissionStop(UUIDPrimaryKeyMixin, Base):
     outcome: Mapped[StopOutcome | None] = mapped_column(str_enum(StopOutcome, "stop_outcome"))
 
 
+class AccessCode(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """TR4 door code of one locked stop (D13). Only the owner of the parcel sees it, through
+    GET /customer/parcels/{id}/access-code, between departure and the end of the stop. The
+    plaintext is never stored, logged or put in an event: `code_encrypted` (Fernet) is what the
+    robot and the owner get, and it is wiped when the stop ends; `code_hash` (keyed) remains for
+    audit."""
+
+    __tablename__ = "access_codes"
+
+    stop_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("mission_stops.id", ondelete="CASCADE"), unique=True
+    )
+    code_hash: Mapped[str] = mapped_column(String(64))
+    code_encrypted: Mapped[str | None] = mapped_column(String(200))
+    expires_at: Mapped[datetime | None]  # set when the stop or its mission ends
+
+
 class MissionStopParcel(Base):
     __tablename__ = "mission_stop_parcels"
 

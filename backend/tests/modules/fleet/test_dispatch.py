@@ -20,14 +20,22 @@ from app.adapters.robots.base import (
     RobotStatus,
     RobotUnavailable,
 )
+from app.core import crypto
 from app.core.clock import FixedClock
 from app.core.errors import AppError
 from app.core.outbox import HandlerRun, OutboxEvent
+from app.modules.fleet import access_codes
 from app.modules.fleet import handlers as fleet_handlers
 from app.modules.fleet import repository as fleet_repo
 from app.modules.fleet import service as fleet_service
 from app.modules.fleet.dispatch import dispatch_mission
-from app.modules.fleet.models import Mission, MissionStop, MissionStopParcel, Robot
+from app.modules.fleet.models import (
+    AccessCode,
+    Mission,
+    MissionStop,
+    MissionStopParcel,
+    Robot,
+)
 from app.modules.fleet.schemas import (
     AbortReason,
     MissionState,
@@ -212,16 +220,64 @@ async def test_an_unreachable_robot_is_never_sent_a_mission(
     assert gw.sent == []
 
 
-async def test_locked_parcels_are_not_sent_until_access_codes_exist(
-    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+async def test_a_locked_delivery_carries_its_access_code_to_the_tr4(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    worker_sessions: SessionFactory,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     mission_id, _, _ = await delivery_mission(client, db_session, model="TR4", locked=True)
+    (row,) = (await db_session.scalars(select(AccessCode))).all()
+    gw = FakeGateway()
+
+    with caplog.at_level("DEBUG"):
+        result = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
+
+    assert result.outcome == "dispatched"
+    ((_, _, _, code),) = gw.sent
+    assert code is not None and len(code) == 6 and code.isdigit()
+    assert crypto.decrypt(row.code_encrypted or "") == code
+    assert row.code_hash == crypto.keyed_hash(code) and code not in row.code_hash
+    # Never in a log line, an outbox payload or the stored mission.
+    assert code not in caplog.text
+    for event in await db_session.scalars(select(OutboxEvent)):
+        assert code not in str(event.payload)
+
+
+async def test_a_locked_delivery_without_a_readable_code_is_never_sent(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    """A code made with another FERNET_KEY (or wiped) is a missing code: refused, not sent."""
+    mission_id, _, _ = await delivery_mission(client, db_session, model="TR4", locked=True)
+    await db_session.execute(update(AccessCode).values(code_encrypted="gAAAAA-not-a-token"))
+    await db_session.commit()
     gw = FakeGateway()
 
     result = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
 
-    assert {p.code for p in result.problems} == {"access_code_missing"}  # TODO(P4)
+    assert {p.code for p in result.problems} == {"access_code_missing"}
     assert gw.sent == []
+
+
+async def test_open_deliveries_carry_no_code(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    mission_id, _, _ = await delivery_mission(client, db_session)
+    gw = FakeGateway()
+
+    await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
+
+    ((_, _, _, code),) = gw.sent
+    assert code is None
+    assert (await db_session.scalars(select(AccessCode))).all() == []
+
+
+def test_access_codes_are_six_random_digits() -> None:
+    codes = {access_codes.new_code() for _ in range(200)}
+    assert all(len(c) == 6 and c.isdigit() for c in codes)
+    assert len(codes) > 190  # CSPRNG, not a constant or a counter
+    assert "code=" not in repr(access_codes.MissionCode(1, "123456"))
+    assert "123456" not in repr(access_codes.MissionCode(1, "123456"))
 
 
 async def test_a_locked_parcel_is_never_sent_on_a_tr3(

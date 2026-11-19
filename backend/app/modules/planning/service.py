@@ -69,11 +69,6 @@ from app.modules.planning.validation import (
 
 logger = logging.getLogger("app.planning")
 
-# TODO(P4B): locked TR4 deliveries need an access code per mission (D13, B1). Until codes exist,
-# locked parcels are not offered to the planner (every run would propose a mission validation
-# must refuse); they stay AT_DEPOT and are listed as unassigned on each run.
-ACCESS_CODES_READY = False
-
 PLANNING_DISABLED = "planning disabled (PLANNING_ENABLED): planned only, nothing created"
 
 
@@ -369,8 +364,7 @@ async def _snapshot(
     usable = {
         str(p.id): p
         for p in parcels
-        if (ACCESS_CODES_READY or not p.requires_locked)
-        and str(homes.get(p.customer_id)) in buildings
+        if str(homes.get(p.customer_id)) in buildings
         and not destinations[buildings[str(homes[p.customer_id])].destination_id].stale
     }
     depot = next((s.return_point for s in snaps.values() if s.return_point), None)
@@ -600,9 +594,10 @@ def _mission_plan(
         )
     )
     facts = _robot_facts(rs)
-    # TODO(P4B): access codes for locked TR4 stops (D13, B1); until then locked missions are
-    # refused here with access_code_missing and their parcels wait.
-    return MissionPlan("delivery", stops, loop_mission=False, has_access_code=False), facts
+    # A locked stop gets its TR4 door code when the mission is stored (fleet.plan_mission, D13);
+    # dispatch re-validates against the stored code before anything reaches the robot.
+    locked = any(s.shelf is Shelf.locked for s in stops)
+    return MissionPlan("delivery", stops, loop_mission=False, has_access_code=locked), facts
 
 
 def _describe(p: Problem) -> str:

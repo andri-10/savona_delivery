@@ -14,6 +14,7 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.pagination import PageParams
 from app.core.state_machine import StateMachine
+from app.modules.fleet import access_codes
 from app.modules.fleet import repository as repo
 from app.modules.fleet.events import (
     MissionLoaded,
@@ -261,6 +262,8 @@ async def plan_mission(
         )
         session.add(row)
         await session.flush()
+        if stop.shelf is Shelf.locked:
+            access_codes.issue(session, row)  # TR4 door code (D13); sent by dispatch only
         session.add_all(MissionStopParcel(stop_id=row.id, parcel_id=p) for p in stop.parcel_ids)
         await parcels_service.assign_all(session, stop.parcel_ids)
     if mission_type is MissionType.delivery:

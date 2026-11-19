@@ -21,7 +21,7 @@ again by this code. Telemetry (P3B) or an admin resolves DISPATCHING missions.
 
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from sqlalchemy.exc import IntegrityError
@@ -40,8 +40,8 @@ from app.core import outbox
 from app.core.clock import clock
 from app.core.events import SessionFactory
 from app.modules.customers import service as customers_service
+from app.modules.fleet import access_codes, service
 from app.modules.fleet import repository as repo
-from app.modules.fleet import service
 from app.modules.fleet.events import MissionDispatched, MissionDispatchFailed, MissionRejected
 from app.modules.fleet.models import Mission, Robot
 from app.modules.fleet.schemas import AbortReason, MissionState, MissionType, RobotState
@@ -107,7 +107,9 @@ async def dispatch_mission(
 
     # 3. send exactly once
     try:
-        await gateway.execute_mission(ref, claim.destinations, claim.mission_type)
+        await gateway.execute_mission(
+            ref, claim.destinations, claim.mission_type, access_code=claim.access_code
+        )
         outcome: Outcome = "dispatched"
     except (RobotRejected, MissionInvalid):
         outcome = "failed"  # refused, or never left
@@ -128,6 +130,7 @@ async def dispatch_mission(
 class _Claimed:
     destinations: list[Destination]
     mission_type: Literal["delivery", "parking"]
+    access_code: str | None = field(default=None, repr=False)  # never logged
 
 
 async def _claim(
@@ -159,8 +162,11 @@ async def _claim_once(
             return DispatchResult("awaiting_loading")
         robot = await repo.lock_robot(session, mission.robot_id)
         assert robot is not None  # FK
-        plan, facts = await _plan(session, mission, robot)
+        codes = await access_codes.for_dispatch(session, mission.id)
+        plan, facts = await _plan(session, mission, robot, has_access_code=bool(codes))
         problems = validate_mission(facts, status, plan, limits)
+        if len(codes) > 1:  # one door, one code per mission (D13); validation allows one stop
+            problems.append(Problem("access_code_mismatch", "One access code per mission"))
         if await repo.open_mission_id(session, robot.id, other_than=mission.id):
             problems.append(Problem("robot_has_active_mission", "The robot has another mission"))
         if problems:
@@ -169,7 +175,11 @@ async def _claim_once(
         service.set_mission_state(mission, MissionState.DISPATCHING)
         mission.dispatch_claimed_at = clock.now()
         await session.flush()  # IntegrityError here rolls the claim back
-        return _Claimed(payload_destinations(plan), plan.mission_type)
+        return _Claimed(
+            payload_destinations(plan),
+            plan.mission_type,
+            access_code=codes[0].code if codes else None,
+        )
 
 
 async def _reject_after_race(sessions: SessionFactory, mission_id: uuid.UUID) -> DispatchResult:
@@ -239,7 +249,7 @@ async def _record(sessions: SessionFactory, mission_id: uuid.UUID, outcome: Outc
                 ),
             )
             logger.info("Mission %s dispatched to %s", mission.id, robot.name)
-            # Parcels go OUT_FOR_DELIVERY in parcels/handlers.py. TODO(P4): "on its way" + code.
+            # Parcels go OUT_FOR_DELIVERY in parcels/handlers.py ("on its way" follows).
         elif outcome == "failed":
             service.set_mission_state(mission, MissionState.ABORTED)
             mission.aborted_reason = AbortReason.dispatch_failed
@@ -254,7 +264,7 @@ async def _record(sessions: SessionFactory, mission_id: uuid.UUID, outcome: Outc
                 ),
             )
             logger.warning("Mission %s: the robot did not take it", mission.id)
-            # Parcels go back to AT_DEPOT in parcels/handlers.py. TODO(P4): re-plan once.
+            # Parcels go back to AT_DEPOT in parcels/handlers.py; planning picks them up again.
         else:
             mission.dispatch_uncertain = True  # stays DISPATCHING: never resent
             outbox.add(
@@ -306,7 +316,7 @@ def _parcel_facts(
 
 
 async def _plan(
-    session: AsyncSession, mission: Mission, robot: Robot
+    session: AsyncSession, mission: Mission, robot: Robot, *, has_access_code: bool
 ) -> tuple[MissionPlan, RobotFacts]:
     stops = await repo.stops_of(session, mission.id)
     destinations = await repo.destinations_by_id(
@@ -348,7 +358,7 @@ async def _plan(
             for s in stops
         ],
         loop_mission=False,
-        has_access_code=False,  # TODO(P4): AccessCode for locked TR4 stops (D13, B1)
+        has_access_code=has_access_code,
     )
     home = destinations.get(robot.return_destination_id) if robot.return_destination_id else None
     facts = RobotFacts(

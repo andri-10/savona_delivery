@@ -17,17 +17,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import outbox
 from app.core.clock import clock
+from app.core.config import get_settings
 from app.core.db import contains_pattern
 from app.core.errors import AppError
 from app.core.pagination import Page, PageParams
 from app.core.state_machine import StateMachine
 from app.modules.customers import service as customers_service
+from app.modules.fleet import access_codes, assignments
+from app.modules.fleet.assignments import Assignment
 from app.modules.parcels import repository as repo
 from app.modules.parcels.events import ParcelLinkedToCustomer, ParcelRemoved, ParcelStateChanged
 from app.modules.parcels.models import Parcel, ParcelEvent
 from app.modules.parcels.schemas import (
+    AccessCodeOut,
     AdminParcelDetailOut,
     AdminParcelOut,
+    AssignedRobotOut,
     CustomerParcelDetailOut,
     CustomerParcelOut,
     DeliveryMethod,
@@ -235,7 +240,26 @@ async def _timeline(session: AsyncSession, parcel_id: uuid.UUID) -> list[Timelin
     ]
 
 
-def _customer_out(parcel: Parcel, building_name: str) -> CustomerParcelOut:
+def _eta_model() -> assignments.EtaModel:
+    s = get_settings()
+    return assignments.EtaModel(
+        speed_mps=s.validation_speed_mps,
+        route_factor=s.validation_route_factor,
+        stop_wait_s=s.validation_stop_wait_s,
+    )
+
+
+async def _assignments(
+    session: AsyncSession, parcels: Sequence[Parcel], *, open_only: bool = True
+) -> dict[uuid.UUID, Assignment]:
+    return await assignments.for_parcels(
+        session, [p.id for p in parcels], now=clock.now(), eta=_eta_model(), open_only=open_only
+    )
+
+
+def _customer_out(
+    parcel: Parcel, building_name: str, assignment: Assignment | None
+) -> CustomerParcelOut:
     return CustomerParcelOut(
         id=parcel.id,
         tracking_code=parcel.tracking_code,
@@ -245,7 +269,7 @@ def _customer_out(parcel: Parcel, building_name: str) -> CustomerParcelOut:
         building_name=building_name,
         arrived_at=parcel.arrived_at,
         delivered_at=parcel.delivered_at,
-        eta=None,  # TODO(P4): from the planned mission
+        eta=assignment.eta if assignment and parcel.state is S.OUT_FOR_DELIVERY else None,
         updated_at=parcel.updated_at,
     )
 
@@ -261,8 +285,9 @@ async def list_for_customer(
         query = query.where(Parcel.state.in_(states))
     rows, total = await repo.page(session, query, params)
     building = await customers_service.building_name_for_customer(session, customer_id)
+    assigned = await _assignments(session, rows)
     return Page(
-        items=[_customer_out(p, building) for p in rows],
+        items=[_customer_out(p, building, assigned.get(p.id)) for p in rows],
         total=total,
         page=params.page,
         size=params.size,
@@ -276,12 +301,56 @@ async def get_for_customer(
     if parcel is None or parcel.customer_id != customer_id:
         raise _not_found()  # same answer for "not yours": no existence leak
     building = await customers_service.building_name_for_customer(session, customer_id)
+    assignment = (await _assignments(session, [parcel])).get(parcel.id)
     return CustomerParcelDetailOut(
-        **_customer_out(parcel, building).model_dump(),
+        **_customer_out(parcel, building, assignment).model_dump(),
         timeline=await _timeline(session, parcel.id),
-        robot=None,  # TODO(P4): assigned robot, stop and shelf
-        access_code_available=False,  # TODO(P4): TR4 missions after departure
+        robot=_robot_out(parcel, assignment),
+        access_code_available=await _code_live(session, parcel),
     )
+
+
+def _robot_out(parcel: Parcel, a: Assignment | None) -> AssignedRobotOut | None:
+    if a is None or a.shelf is None or parcel.state not in (S.ASSIGNED, S.OUT_FOR_DELIVERY):
+        return None
+    on_board = parcel.state is S.OUT_FOR_DELIVERY and a.departed
+    return AssignedRobotOut(
+        id=a.robot_id,
+        name=a.robot_name,
+        model=a.robot_model,
+        # Position only while the robot carries this customer's parcel (as on the stream).
+        x=a.robot_x if on_board else None,
+        y=a.robot_y if on_board else None,
+        battery_pct=a.robot_battery_pct,
+        stop_seq=a.stop_seq,
+        shelf=a.shelf,
+        eta=a.eta if on_board else None,
+    )
+
+
+async def _code_live(session: AsyncSession, parcel: Parcel) -> bool:
+    if not parcel.requires_locked or parcel.state is not S.OUT_FOR_DELIVERY:
+        return False
+    return parcel.id in await access_codes.live_for_parcels(session, [parcel.id])
+
+
+async def access_code_for_customer(
+    session: AsyncSession, customer_id: uuid.UUID, parcel_id: uuid.UUID
+) -> AccessCodeOut:
+    """CU-4: the TR4 door code, to the owner only, from departure until the robot leaves the
+    stop or the mission ends. Every other case is the same 404 (no existence leak)."""
+    parcel = await repo.get(session, parcel_id, fresh=True)
+    if (
+        parcel is None
+        or parcel.customer_id != customer_id
+        or not parcel.requires_locked
+        or parcel.state is not S.OUT_FOR_DELIVERY
+    ):
+        raise _not_found()
+    code = await access_codes.for_owner(session, parcel.id)
+    if code is None:
+        raise _not_found()
+    return AccessCodeOut(parcel_id=parcel.id, code=code, expires_at=None)
 
 
 @dataclass(frozen=True)
@@ -344,7 +413,7 @@ async def customer_snapshot(
     if parcel is None or parcel.customer_id != customer_id:
         return None
     building = await customers_service.building_name_for_customer(session, customer_id)
-    return _customer_out(parcel, building)
+    return _customer_out(parcel, building, (await _assignments(session, [parcel])).get(parcel.id))
 
 
 async def admin_snapshot(session: AsyncSession, parcel_id: uuid.UUID) -> AdminParcelOut | None:
@@ -358,9 +427,11 @@ async def admin_snapshot(session: AsyncSession, parcel_id: uuid.UUID) -> AdminPa
 async def _admin_out(session: AsyncSession, parcels: Sequence[Parcel]) -> list[AdminParcelOut]:
     customer_ids = [p.customer_id for p in parcels if p.customer_id is not None]
     profiles = await customers_service.summaries(session, customer_ids)
+    assigned = await _assignments(session, parcels, open_only=False)
     out = []
     for p in parcels:
         profile = profiles.get(p.customer_id) if p.customer_id else None
+        a = assigned.get(p.id)
         out.append(
             AdminParcelOut(
                 id=p.id,
@@ -371,9 +442,9 @@ async def _admin_out(session: AsyncSession, parcels: Sequence[Parcel]) -> list[A
                 customer_id=p.customer_id,
                 customer_name=profile.display_name if profile else None,
                 building_name=profile.building_name if profile else None,
-                robot_id=None,  # TODO(P4): from the mission assignment
-                robot_name=None,
-                mission_id=None,
+                robot_id=a.robot_id if a else None,  # the open mission, else the last one
+                robot_name=a.robot_name if a else None,
+                mission_id=a.mission_id if a else None,
                 attempts=p.attempts,
                 arrived_at=p.arrived_at,
                 delivered_at=p.delivered_at,
@@ -399,8 +470,7 @@ async def list_for_admin(
     if customer_id is not None:
         query = query.where(Parcel.customer_id == customer_id)
     if robot_id is not None:
-        # TODO(P4): filter through mission stops; no parcel is on a robot before planning.
-        query = query.where(Parcel.id.is_(None))
+        query = query.where(Parcel.id.in_(assignments.parcels_on_robot(robot_id)))
     if requires_locked is not None:
         query = query.where(Parcel.requires_locked == requires_locked)
     if q:
@@ -416,13 +486,14 @@ async def get_for_admin(session: AsyncSession, parcel_id: uuid.UUID) -> AdminPar
     if parcel is None:
         raise _not_found()
     (row,) = await _admin_out(session, [parcel])
+    a = (await _assignments(session, [parcel], open_only=False)).get(parcel.id)
     return AdminParcelDetailOut(
         **row.model_dump(),
         recipient_email=parcel.recipient_email,
         van_arrival_id=parcel.van_arrival_id,
         courier_company=parcel.courier_company,
-        shelf=None,  # TODO(P4)
-        stop_seq=None,
+        shelf=a.shelf if a else None,
+        stop_seq=a.stop_seq if a else None,
         timeline=await _timeline(session, parcel.id),
     )
 
