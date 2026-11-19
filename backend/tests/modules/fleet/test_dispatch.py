@@ -44,6 +44,7 @@ from app.modules.fleet.schemas import (
     Shelf,
 )
 from app.modules.fleet.service import PlannedStop
+from app.modules.parcels.schemas import ParcelState
 from app.modules.planning.validation import Limits
 from app.workers.dispatcher import Dispatcher, SessionFactory
 from tests.factories import make_building, make_destination, make_robot, make_user
@@ -560,6 +561,86 @@ async def test_dispatch_against_the_fake_robot_app(
     assert body["mission_type"] == "delivery"
     assert body["destinations"][0]["name"] == stop_name
     assert "access_code" not in body
+
+
+async def test_the_tr4_code_goes_in_the_fake_robots_access_code_field(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    from app.adapters.robots.tactile_rest import TactileRestGateway
+    from app.core.config import get_settings
+
+    bodies: list[dict[str, Any]] = []
+
+    def robot_api(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/status":
+            return httpx.Response(200, json=IDLE)
+        import json
+
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"result": "ok"})
+
+    gw = TactileRestGateway(get_settings(), mode="fake", transport=httpx.MockTransport(robot_api))
+    mission_id, _, _ = await delivery_mission(client, db_session, model="TR4", locked=True)
+
+    assert (await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)).outcome == "dispatched"
+    (body,) = bodies
+    (row,) = (await db_session.scalars(select(AccessCode))).all()
+    assert body["access_code"] == crypto.decrypt(row.code_encrypted or "")
+    assert body["loop_mission"] is False and len(body["destinations"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("answer", "parcel_state"),
+    [
+        (None, ParcelState.OUT_FOR_DELIVERY),  # dispatched
+        (RobotRejected(409), ParcelState.AT_DEPOT),  # refused by the robot
+        (RobotUnavailable("down", maybe_sent=False), ParcelState.AT_DEPOT),  # never sent
+        (RobotUnavailable("timeout", maybe_sent=True), ParcelState.ASSIGNED),  # it may have it
+    ],
+    ids=["dispatched", "refused", "not-sent", "uncertain"],
+)
+async def test_parcels_follow_the_dispatch_result(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    dispatcher: Dispatcher,
+    gateway_double: FakeGateway,
+    answer: BaseException | None,
+    parcel_state: ParcelState,
+) -> None:
+    gateway_double.execute_error = answer
+    mission_id, _, _ = await delivery_mission(client, db_session)
+
+    await drain(dispatcher)
+
+    assert await _parcel_states(db_session, mission_id) == [parcel_state]
+
+
+async def test_parcels_of_a_mission_refused_by_validation_go_back_to_the_depot(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    dispatcher: Dispatcher,
+    gateway_double: FakeGateway,
+) -> None:
+    mission_id, _, _ = await delivery_mission(client, db_session, locked=True)  # locked on a TR3
+
+    await drain(dispatcher)
+
+    assert gateway_double.sent == []
+    assert await _parcel_states(db_session, mission_id) == [ParcelState.AT_DEPOT]
+
+
+async def _parcel_states(session: AsyncSession, mission_id: uuid.UUID) -> list[ParcelState]:
+    from app.modules.parcels.models import Parcel
+
+    session.expire_all()
+    return list(
+        await session.scalars(
+            select(Parcel.state)
+            .join(MissionStopParcel, MissionStopParcel.parcel_id == Parcel.id)
+            .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+            .where(MissionStop.mission_id == mission_id)
+        )
+    )
 
 
 async def test_an_incomplete_status_from_the_robot_blocks_dispatch(
