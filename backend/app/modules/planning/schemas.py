@@ -25,6 +25,8 @@ class PlanningTrigger(StrEnum):
     ParcelsBackAtDepot = "ParcelsBackAtDepot"  # held parcels came back with their robot
     RobotIdle = "RobotIdle"  # a robot became available (back online, error cleared, …)
     Scheduled = "Scheduled"  # periodic re-plan while parcels wait (time windows open)
+    EnergySettingsChanged = "EnergySettingsChanged"  # an admin changed the EMS settings
+    EnergyLevelChanged = "EnergyLevelChanged"  # L(t) moved to the next slot of the schedule
     Manual = "Manual"
 
 

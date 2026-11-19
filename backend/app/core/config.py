@@ -137,7 +137,6 @@ class Settings(BaseSettings):
 
     # energy
     energy_provider: Literal["static"] = "static"
-    energy_level: int = Field(default=4, ge=1, le=4)  # L(t) until the energy module (P5)
 
     # demo accounts (`python -m app.seed`, never in prod). No DEMO_PASSWORD: a random password
     # per new account is printed once to the console and stored nowhere else.

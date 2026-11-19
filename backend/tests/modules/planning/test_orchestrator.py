@@ -379,13 +379,52 @@ async def test_time_windows_are_sent_as_absolute_times_for_the_day(world: World)
 
 
 async def test_the_energy_level_and_limits_are_sent(world: World) -> None:
+    """L(t) comes from the EnergyProvider: 10:00 campus time is level 4 in the default
+    schedule; after an admin makes the whole day level 2, level 2."""
+    from app.modules.energy import service as energy_service
+    from app.modules.energy.schemas import EnergySettingsIn
+
     await world.robot("tr3-a")
     await world.trigger()
+    default = (await world.plan()).request["energy"]
+    await energy_service.replace_settings(
+        world.session,
+        EnergySettingsIn.model_validate(
+            {
+                "thresholds": [
+                    {"level": lv, "e_min_pct": 5 * lv, "e_max_pct": 70 + 5 * lv}
+                    for lv in (1, 2, 3, 4)
+                ],
+                "schedule": [{"start": "00:00", "end": "00:00", "level": 2}],
+            }
+        ),
+        None,
+    )
+    await world.session.commit()
+    await world.trigger()
+    flat = await world.plan()
 
-    run = await world.plan(energy_level=2)
+    assert default == {"level": 4, "e_min_pct": 20, "e_max_pct": 100}
+    assert flat.request["energy"] == {"level": 2, "e_min_pct": 10, "e_max_pct": 80}
+    assert flat.request["limits"]["battery_reserve_pct"] == 20
 
-    assert run.request["energy"] == {"level": 2, "e_min_pct": 10, "e_max_pct": 85}
-    assert run.request["limits"]["battery_reserve_pct"] == 20
+
+async def test_the_orchestrator_plans_again_when_the_energy_level_changes(world: World) -> None:
+    from datetime import timedelta
+
+    orchestrator = Orchestrator(world.sessions, ReferencePlanner(), world.gateway, world.settings)
+    assert not await orchestrator.step(debounce=False)  # learns the next boundary (16:00)
+    world.clock.advance(timedelta(hours=5, minutes=59))
+    assert not await orchestrator.step(debounce=False)
+    async with world.sessions() as session:
+        assert await service.pending_triggers(session) == 0
+
+    world.clock.advance(timedelta(minutes=2))
+    await orchestrator.step(debounce=False)  # boundary passed: a trigger is queued
+
+    async with world.sessions() as session:
+        kinds = list(await session.scalars(select(PlanningTriggerRow.kind)))
+    assert PlanningTrigger.EnergyLevelChanged in kinds
 
 
 # ---------- the plan is checked, never trusted ----------

@@ -36,6 +36,7 @@ class Orchestrator:
         self._settings = settings
         self._last_rescan: datetime | None = None
         self._settled_at: datetime | None = None  # a settling robot becomes eligible then
+        self._level_change_at: datetime | None = None  # next slot boundary of L(t)
 
     async def run(self, stop: asyncio.Event) -> None:
         recovered = await service.recover_interrupted(self._sessions)
@@ -53,6 +54,7 @@ class Orchestrator:
             pending = await service.pending_triggers(session)
         if not pending:
             await self._maybe_wake_for_settled_robot()
+            await self._maybe_wake_for_energy_level()
             await self._maybe_rescan()
             return False
         if debounce:
@@ -71,6 +73,18 @@ class Orchestrator:
         self._settled_at = None
         async with self._sessions() as session, session.begin():
             await service.add_trigger(session, PlanningTrigger.RobotIdle)
+
+    async def _maybe_wake_for_energy_level(self) -> None:
+        """L(t) moves to the next slot: charging decisions (e_min/e_max) may change."""
+        if self._level_change_at is None:
+            async with self._sessions() as session:
+                self._level_change_at = await service.next_energy_change(session)
+            return
+        if clock.now() < self._level_change_at:
+            return
+        self._level_change_at = None
+        async with self._sessions() as session, session.begin():
+            await service.add_trigger(session, PlanningTrigger.EnergyLevelChanged)
 
     async def _maybe_rescan(self) -> None:
         if not service.rescan_due(self._last_rescan, self._settings):

@@ -7,8 +7,9 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.fleet.models import Mission, MissionStop, MissionStopParcel
-from app.modules.fleet.schemas import MissionState, MissionType
+from app.modules.energy.models import ChargingSession
+from app.modules.fleet.models import Mission, MissionStop, MissionStopParcel, RobotSample
+from app.modules.fleet.schemas import MissionState, MissionType, RobotState
 from app.modules.identity.schemas import Role
 from app.modules.parcels.models import Parcel, ParcelEvent
 from app.modules.parcels.schemas import ParcelState
@@ -138,6 +139,30 @@ async def test_kpis_from_our_records(
     session.add(stop)
     await session.flush()
     session.add(MissionStopParcel(stop_id=stop.id, parcel_id=uuid.UUID(delivered)))
+    # Online 40 min (a sample every 10 s), then offline for 10 min: that part does not count.
+    for i in range(241):
+        session.add(
+            RobotSample(
+                robot_id=robot_id,
+                ts=now - timedelta(minutes=50, seconds=-10 * i),
+                state=RobotState.IDLE,
+            )
+        )
+    for i in range(1, 60):
+        session.add(
+            RobotSample(
+                robot_id=robot_id,
+                ts=now - timedelta(minutes=10, seconds=-10 * i),
+                state=RobotState.OFFLINE,
+            )
+        )
+    session.add(
+        ChargingSession(
+            robot_id=robot_id,
+            started_at=now - timedelta(minutes=55),
+            ended_at=now - timedelta(minutes=45),
+        )
+    )
     await session.commit()
 
     body = (
@@ -154,8 +179,17 @@ async def test_kpis_from_our_records(
     assert body["avg_waiting_time"] == {"overall_s": 900.0, "open_s": 900.0, "locked_s": None}
     assert body["fleet_travel_time_s"] == 1200.0
     (robot,) = body["robots"]
-    assert robot["missions"] == 1 and robot["utilization"] == pytest.approx(1200 / 3600, abs=1e-3)
-    assert body["charging_per_level"] == [] and body["avg_delivery_delay_s"] is None
+    # Mission time / online time: 40 min of samples plus the 10 s up to the first offline
+    # reading; the offline stretch itself does not count.
+    assert robot["missions"] == 1 and robot["utilization"] == pytest.approx(1200 / 2410, abs=1e-3)
+    # 08:05-08:15 UTC = 09:05-09:15 in Savona: level 3 in the default schedule.
+    assert body["charging_per_level"] == [
+        {"level": 1, "charging_time_s": 0.0},
+        {"level": 2, "charging_time_s": 0.0},
+        {"level": 3, "charging_time_s": 600.0},
+        {"level": 4, "charging_time_s": 0.0},
+    ]
+    assert body["avg_delivery_delay_s"] is None  # nobody had time windows
 
 
 async def test_kpis_default_to_today_and_refuse_long_ranges(
@@ -181,3 +215,58 @@ async def test_times_without_an_offset_are_refused_not_a_500(
     res = await client.get(path, headers=admin, params={"from": "2026-11-17T00:00:00"})
 
     assert res.status_code == 422 and res.json()["code"] == "invalid_datetime"
+
+
+async def test_delivery_delay_against_the_customers_time_windows(
+    client: AsyncClient, admin: dict[str, str], world: World
+) -> None:
+    """Window 10:00-11:00 Savona time (09:00-10:00 UTC). One parcel is collected inside it,
+    the other 30 min after it closed: mean delay 15 min."""
+    import datetime as dt
+
+    from app.modules.customers.models import TimeWindow
+    from app.modules.fleet.schemas import StopOutcome
+
+    robot_id = await world.robot("tr3-a")
+    now = world.clock.now()  # 09:00 UTC
+    session = world.session
+    on_time, late = await world.parcel("B1"), await world.parcel("B1")
+    for pid in (on_time, late):
+        parcel = await session.get(Parcel, uuid.UUID(pid))
+        assert parcel is not None and parcel.customer_id is not None
+        session.add(
+            TimeWindow(
+                customer_id=parcel.customer_id,
+                on_date=dt.date(2026, 11, 20),
+                start_time=dt.time(10),
+                end_time=dt.time(11),
+            )
+        )
+    mission = Mission(robot_id=robot_id, type=MissionType.delivery, state=MissionState.COMPLETED)
+    session.add(mission)
+    await session.flush()
+    b1 = await world._dest("B1_ENTRANCE")
+    for seq, (pid, at) in enumerate(
+        ((on_time, now + timedelta(minutes=20)), (late, now + timedelta(minutes=90))), 1
+    ):
+        stop = MissionStop(
+            mission_id=mission.id,
+            seq=seq,
+            destination_id=b1.id,
+            arrived_at=at,
+            outcome=StopOutcome.CONFIRMED,
+        )
+        session.add(stop)
+        await session.flush()
+        session.add(MissionStopParcel(stop_id=stop.id, parcel_id=uuid.UUID(pid)))
+    await session.commit()
+
+    body = (
+        await client.get(
+            f"{PLANNING}/kpis",
+            headers=admin,
+            params={"from": now.isoformat(), "to": (now + timedelta(hours=2)).isoformat()},
+        )
+    ).json()
+
+    assert body["avg_delivery_delay_s"] == 900.0

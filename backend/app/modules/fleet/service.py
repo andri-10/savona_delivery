@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.robots.base import Destination, RobotRef
@@ -28,6 +28,7 @@ from app.modules.fleet.models import (
     MissionStopParcel,
     Robot,
     RobotDestination,
+    RobotSample,
 )
 from app.modules.fleet.robots_config import RobotConfig
 from app.modules.fleet.schemas import (
@@ -37,6 +38,7 @@ from app.modules.fleet.schemas import (
     RobotModel,
     RobotState,
     Shelf,
+    StopOutcome,
 )
 from app.modules.parcels import service as parcels_service
 
@@ -146,7 +148,13 @@ def set_robot_state(
     robot.state_since = at or clock.now()
     outbox.add(
         session,
-        RobotStateChanged(robot_id=robot.id, from_state=previous.value, to_state=target.value),
+        RobotStateChanged(
+            robot_id=robot.id,
+            from_state=previous.value,
+            to_state=target.value,
+            at=robot.state_since,
+            battery_pct=robot.battery_pct,
+        ),
     )
     return True
 
@@ -319,6 +327,97 @@ async def stop_arrivals_between(
     return [(pid, at) for pid, at in rows if at is not None]
 
 
+async def deliveries_between(
+    session: AsyncSession, start: datetime, end: datetime
+) -> list[tuple[uuid.UUID, datetime]]:
+    """(parcel id, robot arrival at its stop) for stops left CONFIRMED (collected) and reached
+    in the period."""
+    rows = await session.execute(
+        select(MissionStopParcel.parcel_id, MissionStop.arrived_at)
+        .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+        .where(
+            MissionStop.arrived_at >= start,
+            MissionStop.arrived_at < end,
+            MissionStop.outcome == StopOutcome.CONFIRMED,
+        )
+    )
+    return [(pid, at) for pid, at in rows if at is not None]
+
+
+@dataclass(frozen=True)
+class RobotTimes:
+    robot_id: uuid.UUID
+    robot_name: str
+    mission_s: float  # time on missions (dispatch → finish), clipped to the period
+    missions: int  # missions overlapping the period
+    online_s: float  # from telemetry samples
+
+
+async def robot_times(
+    session: AsyncSession, start: datetime, end: datetime, sample_s: float
+) -> list[RobotTimes]:
+    """Per robot: mission time and online time in [start, end). Open missions count up to now.
+    Online = consecutive telemetry samples (one per `sample_s` while polled) not OFFLINE; gaps
+    longer than three sample periods (worker down) are not counted."""
+    now = clock.now()
+    robots = await repo.list_robots(session)
+    missions = await session.execute(
+        select(Mission.robot_id, Mission.started_at, Mission.finished_at).where(
+            Mission.started_at.is_not(None),
+            Mission.started_at < end,
+            (Mission.finished_at.is_(None)) | (Mission.finished_at > start),
+        )
+    )
+    mission_s: dict[uuid.UUID, float] = {}
+    counts: dict[uuid.UUID, int] = {}
+    for robot_id, started, finished in missions:
+        if started is None:
+            continue
+        a, b = max(started, start), min(finished or now, end)
+        mission_s[robot_id] = mission_s.get(robot_id, 0.0) + max(0.0, (b - a).total_seconds())
+        counts[robot_id] = counts.get(robot_id, 0) + 1
+    prev_ts = func.lag(RobotSample.ts).over(
+        partition_by=RobotSample.robot_id, order_by=RobotSample.ts
+    )
+    prev_state = func.lag(RobotSample.state).over(
+        partition_by=RobotSample.robot_id, order_by=RobotSample.ts
+    )
+    samples = (
+        select(
+            RobotSample.robot_id,
+            RobotSample.ts,
+            prev_ts.label("prev_ts"),
+            prev_state.label("prev_state"),
+        )
+        .where(RobotSample.ts >= start, RobotSample.ts < end)
+        .subquery()
+    )
+    gap = func.extract("epoch", samples.c.ts - samples.c.prev_ts)
+    online: dict[uuid.UUID, float] = dict(
+        (
+            await session.execute(
+                select(samples.c.robot_id, func.sum(gap))
+                .where(
+                    samples.c.prev_ts.is_not(None),
+                    samples.c.prev_state != RobotState.OFFLINE,
+                    gap <= 3 * sample_s,
+                )
+                .group_by(samples.c.robot_id)
+            )
+        ).all()
+    )
+    return [
+        RobotTimes(
+            r.id,
+            r.name,
+            mission_s.get(r.id, 0.0),
+            counts.get(r.id, 0),
+            float(online.get(r.id) or 0.0),
+        )
+        for r in robots
+    ]
+
+
 # ---------- holds and loading (planning safety) ----------
 
 
@@ -364,6 +463,40 @@ async def confirm_loaded(session: AsyncSession, mission_id: uuid.UUID) -> Missio
 async def open_mission_id(session: AsyncSession, robot_id: uuid.UUID) -> uuid.UUID | None:
     """PLANNED or active: a robot with one gets no other (planning, dispatch)."""
     return await repo.open_mission_id(session, robot_id)
+
+
+@dataclass(frozen=True)
+class RobotBattery:
+    id: uuid.UUID
+    name: str
+    model: RobotModel
+    state: RobotState
+    battery_pct: float | None
+    battery_capacity_wh: float
+    charging: bool
+    charging_destination: str | None
+
+
+async def robot_batteries(session: AsyncSession) -> list[RobotBattery]:
+    robots = await repo.list_robots(session)
+    chargers = await repo.destinations_by_id(
+        session, [r.charging_destination_id for r in robots if r.charging_destination_id]
+    )
+    return [
+        RobotBattery(
+            r.id,
+            r.name,
+            r.model,
+            r.state,
+            r.battery_pct,
+            r.battery_capacity_wh,
+            r.charging or r.state is RobotState.CHARGING,
+            chargers[r.charging_destination_id].name
+            if r.charging_destination_id in chargers
+            else None,
+        )
+        for r in robots
+    ]
 
 
 async def get_robot_exists(session: AsyncSession, robot_id: uuid.UUID) -> bool:

@@ -565,6 +565,13 @@ async def kpi_counts(session: AsyncSession, start: datetime, end: datetime) -> P
     return ParcelKpis(arrived=arrived, delivered=delivered, failed_attempts=failed)
 
 
+async def customers_of(
+    session: AsyncSession, parcel_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """parcel id → customer id (unlinked parcels left out)."""
+    return {p.id: p.customer_id for p in await repo.many(session, parcel_ids) if p.customer_id}
+
+
 async def arrival_facts(
     session: AsyncSession, parcel_ids: Sequence[uuid.UUID]
 ) -> dict[uuid.UUID, tuple[datetime | None, bool]]:

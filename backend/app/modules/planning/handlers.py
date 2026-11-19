@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.events import HandlerContext, handles
 from app.modules.customers.events import TimeWindowUpdated
+from app.modules.energy.events import EnergySettingsChanged
 from app.modules.fleet.events import (
     BatteryLow,
     ChargingCompleted,
@@ -29,6 +30,7 @@ TRIGGERS = (
     ChargingCompleted,
     TimeWindowUpdated,
     ParcelsBackAtDepot,
+    EnergySettingsChanged,
 )
 
 

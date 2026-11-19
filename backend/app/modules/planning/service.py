@@ -24,7 +24,6 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.energy.static import level_at
 from app.adapters.planner.base import PlannerClient
 from app.adapters.planner.schemas import (
     CONTRACT_VERSION,
@@ -46,6 +45,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.events import SessionFactory
 from app.modules.customers import service as customers_service
+from app.modules.energy import service as energy_service
 from app.modules.fleet import repository as fleet_repo
 from app.modules.fleet import service as fleet_service
 from app.modules.fleet.models import Robot, RobotDestination
@@ -333,6 +333,7 @@ async def _snapshot(
         )
         day = now.astimezone(ZoneInfo(settings.app_timezone)).date()
         windows = await customers_service.windows_on(session, sorted(homes), day)
+        energy = await energy_service.level_at(session, now)  # L(t) from the EnergyProvider
         trigger_kinds = list(
             await session.scalars(
                 select(PlanningTriggerRow.kind)
@@ -351,7 +352,6 @@ async def _snapshot(
             return None
 
     statuses = await asyncio.gather(*(read(r) for r in robots))
-    energy = level_at(now, settings)
     snaps: dict[str, _RobotSnap] = {}
     for robot, status in zip(robots, statuses, strict=True):
         home = (
@@ -810,6 +810,11 @@ async def recover_interrupted(sessions: SessionFactory) -> int:
 
 async def parcels_waiting(session: AsyncSession, settings: Settings) -> bool:
     return bool(await parcels_service.plannable(session, settings.parcel_retry_limit))
+
+
+async def next_energy_change(session: AsyncSession) -> datetime:
+    """When L(t) may change next (a slot boundary of the EMS schedule)."""
+    return await energy_service.next_level_change(session, clock.now())
 
 
 def rescan_due(last: datetime | None, settings: Settings) -> bool:

@@ -760,7 +760,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Current EMS level, thresholds, equipment and robot batteries */
+        /**
+         * Current EMS level, thresholds, equipment and robot batteries
+         * @description `provider` is `static`: there is no real EMS, L(t) comes from the fixed settings (Table I of the paper and a daily schedule in campus local time).
+         */
         get: operations["admin_get_energy"];
         put?: never;
         post?: never;
@@ -778,7 +781,10 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Replace the fixed L(t) thresholds and daily schedule */
+        /**
+         * Replace the fixed L(t) thresholds and daily schedule
+         * @description Thresholds: levels 1-4 once each, `e_min_pct` < `e_max_pct`. Schedule: slots in campus local time (whole minutes; `end` 00:00 = midnight) that cover the whole day without gaps or overlaps. Otherwise 422 `invalid_energy_settings` with `details.problems`. A change triggers a planning run (charging decisions use L(t)).
+         */
         put: operations["admin_replace_energy_settings"];
         post?: never;
         delete?: never;
@@ -867,7 +873,7 @@ export interface paths {
         };
         /**
          * KPIs over a period (default: today, at most 31 days)
-         * @description Computed from our records. Not available yet (null / empty): delivery delay against time windows, charging time per EMS level (charging sessions come with P5); utilization is mission time over the period (online time is not tracked yet).
+         * @description Computed from our records; every definition is in docs/kpis.md. Waiting time: depot arrival → robot at the building. Travel time: mission time (dispatch → back) clipped to the period. Utilization: mission time / online time (telemetry). Charging time per EMS level: charging sessions split by the L(t) in force at each moment. Planner time: runs that called the planner. Delivery delay: collected parcels after their customer's time window (null when nobody had windows).
          */
         get: operations["admin_get_kpis"];
         put?: never;
@@ -2294,7 +2300,7 @@ export interface components {
          * PlanningTrigger
          * @enum {string}
          */
-        PlanningTrigger: "ParcelsArrived" | "RobotArrivedAtStop" | "MissionFinished" | "MissionAborted" | "BatteryLow" | "ChargingCompleted" | "TimeWindowUpdated" | "ParcelsBackAtDepot" | "RobotIdle" | "Scheduled" | "Manual";
+        PlanningTrigger: "ParcelsArrived" | "RobotArrivedAtStop" | "MissionFinished" | "MissionAborted" | "BatteryLow" | "ChargingCompleted" | "TimeWindowUpdated" | "ParcelsBackAtDepot" | "RobotIdle" | "Scheduled" | "EnergySettingsChanged" | "EnergyLevelChanged" | "Manual";
         /** PlanningTriggerIn */
         PlanningTriggerIn: {
             /** Reason */
