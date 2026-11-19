@@ -31,10 +31,11 @@ docker-compose.yml
 | New migration | `cd backend && uv run alembic revision --autogenerate -m "<msg>"` |
 | Run API | `cd backend && uv run uvicorn app.main:app --reload --port 8000` |
 | Run worker | `cd backend && uv run python -m app.workers` |
-| Seed demo data | `cd backend && uv run python -m app.seed` (idempotent: robot destinations + buildings from `app/seed_data/campus_map.json`; demo users/robots come with fleet/planning) |
+| Seed demo data | `cd backend && uv run python -m app.seed` (idempotent: robot destinations + buildings from `app/seed_data/campus_map.json`, the fleet from `ROBOTS_CONFIG`, one verified demo account per role — password `DEMO_PASSWORD` from `.env` or printed once; `--no-demo-users` skips them; never in prod) |
 | Backend tests | `cd backend && uv run pytest -q` (uses the `<db>_test` database, created automatically) |
 | Fake-robot tests | `cd fake-robot && uv run pytest -q` |
 | Scenarios on the docker fake robots | `cd backend && FAKE_ROBOT_URLS=http://localhost:18081,http://localhost:18083 uv run pytest -q tests/scenarios tests/adapters` (fake robots must be up; never a real robot) |
+| End-to-end scenario | `docker compose up -d --build`, then `cd backend && uv run python scripts/e2e_scenario.py` (or `E2E_API_URL=http://localhost:8000 uv run pytest -q tests/scenarios/test_e2e_scenario.py`). Needs a clean database (no open mission, no parcel waiting); drives the API, Mailpit and the fake robots' `/debug` endpoints only |
 | Lint/format | `cd backend && uv run ruff check --fix . && uv run ruff format .` |
 | Types | `cd backend && uv run mypy app` |
 | Frontend dev | `cd frontend && pnpm dev` (http://localhost:5173, proxies `/api` → :8000) |

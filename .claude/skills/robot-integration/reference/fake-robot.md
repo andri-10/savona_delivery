@@ -25,7 +25,9 @@ DESTINATIONS_FILE=/data/destinations.json   # same {x,y,yaw,name} items as the T
 - `POST /say`: logs the message, returns 200.
 
 Debug-only (prefix `/debug`, never used by the backend in production code paths):
-- `POST /debug/tap`: simulate the customer tapping the screen at the current stop
+- `POST /debug/tap`: simulate the customer tapping the screen at the current stop; body `{"code": "123456"}` = what they typed on the TR4 keypad (a wrong code leaves the door shut and counts in `wrong_codes`; no body skips the keypad). The code goes in the body, never the URL (access logs).
+- `POST /debug/auto_tap?probability=1&after_s=25`: simulated customers tap with that chance; `after_s` makes them come exactly that long (robot time) after arrival, so telemetry sees the robot waiting first (B8 heuristic)
+- `POST /debug/no_show?destination=B3_ENTRANCE` / `DELETE /debug/no_show`: nobody comes at the robot's next visit to that destination (one-shot), so that stop times out
 - `POST /debug/offline?seconds=30`: stop answering (sleep/503)
 - `POST /debug/fail`: set `navigation_is_fine=false` and `error_message`
 - `POST /debug/battery?pct=12`
