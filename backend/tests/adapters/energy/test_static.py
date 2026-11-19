@@ -51,9 +51,7 @@ def test_the_default_schedule_covers_the_day_in_two_hour_steps() -> None:
         ([Slot(H(10), H(8), 1)], "10:00-08:00: ends before it starts"),
     ],
 )
-def test_gaps_overlaps_and_reversed_slots_are_reported(
-    schedule: list[Slot], problem: str
-) -> None:
+def test_gaps_overlaps_and_reversed_slots_are_reported(schedule: list[Slot], problem: str) -> None:
     assert problem in schedule_problems(schedule)
 
 
