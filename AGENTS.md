@@ -16,7 +16,8 @@ A web app (mobile-ready API) for robot-based last-mile parcel delivery on the Un
 backend/      FastAPI app (Python 3.12, uv)          → app/core, app/modules/*, app/adapters/*, app/workers/*
 frontend/     React + TS + Vite (pnpm)                → src/features/<role>/*, src/api (generated client)
 fake-robot/   FastAPI imitation of the Tactile robot REST API (one process per robot, port 18080+)
-docs/         context/, IMPLEMENTATION_OUTLINE.md, PROGRESS.md, user-manual/, source/ (PDFs, git-ignored)
+planner-mock/ FastAPI stand-in for the PhD student's planner (reference planner over HTTP, port 8100)
+docs/         context/, IMPLEMENTATION_OUTLINE.md, PROGRESS.md, kpis.md, planner-integration-guide.md, user-manual/, source/ (PDFs, git-ignored)
 scripts/      setup_zorin.sh (machine setup), dev helpers
 docker-compose.yml
 ```
@@ -34,8 +35,10 @@ docker-compose.yml
 | Seed demo data | `cd backend && uv run python -m app.seed` (idempotent: robot destinations + buildings from `app/seed_data/campus_map.json`, the fleet from `ROBOTS_CONFIG`, one verified demo account per role — password `DEMO_PASSWORD` from `.env` or printed once; `--no-demo-users` skips them; never in prod) |
 | Backend tests | `cd backend && uv run pytest -q` (uses the `<db>_test` database, created automatically) |
 | Fake-robot tests | `cd fake-robot && uv run pytest -q` |
+| Planner-mock tests | `cd planner-mock && uv run pytest -q` (uses the backend's planner code via `../backend`) |
+| HTTP planner on docker | `PLANNER_MODE=http docker compose --profile planner-mock up -d --build` (backend → `planner-mock:8100`; `DOCKER_PLANNER_URL` for another service); client tests: `cd backend && PLANNER_MOCK_URL=http://localhost:8100 uv run pytest -q tests/adapters/planner` |
 | Scenarios on the docker fake robots | `cd backend && FAKE_ROBOT_URLS=http://localhost:18081,http://localhost:18083 uv run pytest -q tests/scenarios tests/adapters` (fake robots must be up; never a real robot) |
-| End-to-end scenario | `docker compose up -d --build`, then `cd backend && uv run python scripts/e2e_scenario.py` (or `E2E_API_URL=http://localhost:8000 uv run pytest -q tests/scenarios/test_e2e_scenario.py`). Needs a clean database (no open mission, no parcel waiting); drives the API, Mailpit and the fake robots' `/debug` endpoints only (`E2E_FAKE_ROBOT_URLS` = the whole fake fleet, default :18081–18083) |
+| End-to-end scenario | `docker compose up -d --build`, then `cd backend && uv run python scripts/e2e_scenario.py [--planner reference|http]` (or `E2E_API_URL=http://localhost:8000 uv run pytest -q tests/scenarios/test_e2e_scenario.py`). Needs a clean database (no open mission, no parcel waiting); drives the API, Mailpit and the fake robots' `/debug` endpoints only (`E2E_FAKE_ROBOT_URLS` = the whole fake fleet, default :18081–18083) |
 | Lint/format | `cd backend && uv run ruff check --fix . && uv run ruff format .` |
 | Types | `cd backend && uv run mypy app` |
 | Frontend dev | `cd frontend && pnpm dev` (http://localhost:5173, proxies `/api` → :8000) |
