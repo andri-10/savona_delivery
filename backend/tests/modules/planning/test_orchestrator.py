@@ -5,6 +5,7 @@ import uuid
 from datetime import time, timedelta
 from typing import Any
 
+import httpx
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select, update
@@ -379,13 +380,52 @@ async def test_time_windows_are_sent_as_absolute_times_for_the_day(world: World)
 
 
 async def test_the_energy_level_and_limits_are_sent(world: World) -> None:
+    """L(t) comes from the EnergyProvider: 10:00 campus time is level 4 in the default
+    schedule; after an admin makes the whole day level 2, level 2."""
+    from app.modules.energy import service as energy_service
+    from app.modules.energy.schemas import EnergySettingsIn
+
     await world.robot("tr3-a")
     await world.trigger()
+    default = (await world.plan()).request["energy"]
+    await energy_service.replace_settings(
+        world.session,
+        EnergySettingsIn.model_validate(
+            {
+                "thresholds": [
+                    {"level": lv, "e_min_pct": 5 * lv, "e_max_pct": 70 + 5 * lv}
+                    for lv in (1, 2, 3, 4)
+                ],
+                "schedule": [{"start": "00:00", "end": "00:00", "level": 2}],
+            }
+        ),
+        None,
+    )
+    await world.session.commit()
+    await world.trigger()
+    flat = await world.plan()
 
-    run = await world.plan(energy_level=2)
+    assert default == {"level": 4, "e_min_pct": 20, "e_max_pct": 100}
+    assert flat.request["energy"] == {"level": 2, "e_min_pct": 10, "e_max_pct": 80}
+    assert flat.request["limits"]["battery_reserve_pct"] == 20
 
-    assert run.request["energy"] == {"level": 2, "e_min_pct": 10, "e_max_pct": 85}
-    assert run.request["limits"]["battery_reserve_pct"] == 20
+
+async def test_the_orchestrator_plans_again_when_the_energy_level_changes(world: World) -> None:
+    from datetime import timedelta
+
+    orchestrator = Orchestrator(world.sessions, ReferencePlanner(), world.gateway, world.settings)
+    assert not await orchestrator.step(debounce=False)  # learns the next boundary (16:00)
+    world.clock.advance(timedelta(hours=5, minutes=59))
+    assert not await orchestrator.step(debounce=False)
+    async with world.sessions() as session:
+        assert await service.pending_triggers(session) == 0
+
+    world.clock.advance(timedelta(minutes=2))
+    await orchestrator.step(debounce=False)  # boundary passed: a trigger is queued
+
+    async with world.sessions() as session:
+        kinds = list(await session.scalars(select(PlanningTriggerRow.kind)))
+    assert PlanningTrigger.EnergyLevelChanged in kinds
 
 
 # ---------- the plan is checked, never trusted ----------
@@ -888,3 +928,127 @@ async def test_a_robot_still_settling_is_planned_as_soon_as_it_has_settled(world
     assert await orchestrator.step(debounce=False) is True
 
     assert len(await world.missions()) == 1
+
+
+# ---------- PLANNER_MODE=http ----------
+
+
+def _http_planner(world: World, respond: Any, calls: list[httpx.Request]) -> Any:
+    from app.adapters.planner.http_client import HttpPlanner
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        result = respond(request)
+        if isinstance(result, Exception):
+            raise result
+        return result  # type: ignore[no-any-return]
+
+    cfg = world.settings.model_copy(update={"planner_url": "http://planner.test:8100"})
+    return HttpPlanner(cfg, transport=httpx.MockTransport(handler))
+
+
+async def test_an_http_planner_plans_like_the_reference_one(world: World) -> None:
+    from app.adapters.planner import reference
+    from app.adapters.planner.schemas import PlanRequest
+
+    await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    await world.trigger()
+    calls: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        plan = reference.plan(PlanRequest.model_validate_json(request.content))
+        return httpx.Response(200, json=plan.model_dump(mode="json"))
+
+    run = await world.plan(_http_planner(world, answer, calls))
+
+    assert (run.status, run.planner, run.missions_planned) == (
+        PlanningRunStatus.SUCCEEDED,
+        "http",
+        1,
+    )
+    assert len(calls) == 1
+    assert await world.parcel_state(parcel) is ParcelState.ASSIGNED
+
+
+@pytest.mark.parametrize(
+    ("respond", "error"),
+    [
+        (lambda r: httpx.Response(503), "planner failed: the planner answered HTTP 503"),
+        (
+            lambda r: httpx.ReadTimeout("slow", request=r),
+            "planner failed: the planner did not answer in time",
+        ),
+        (
+            lambda r: httpx.Response(200, text="{not json"),
+            "planner failed: the planner's answer is not JSON",
+        ),
+    ],
+    ids=["503", "timeout", "malformed"],
+)
+async def test_an_http_planner_failure_ends_the_run_visibly_and_changes_nothing(
+    world: World, respond: Any, error: str
+) -> None:
+    await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    await world.trigger()
+    calls: list[httpx.Request] = []
+
+    run = await world.plan(_http_planner(world, respond, calls))
+
+    assert (run.status, run.error) == (PlanningRunStatus.FAILED, error)
+    assert len(calls) == 1  # never retried within the run
+    assert await world.missions() == []
+    assert await world.parcel_state(parcel) is ParcelState.AT_DEPOT
+    alerts = [a.payload["code"] for a in await outbox_rows(world.session, "AdminAlertRaised")]
+    assert alerts == ["planner_failed"]
+
+
+async def test_parcels_listed_on_the_return_stop_are_refused(world: World) -> None:
+    robot_id = await world.robot("tr3-a")
+    parcel = await world.parcel("B1")
+    other = await world.parcel("B1")
+    building = await world.session.scalar(select(Building.id).where(Building.name.startswith("B1")))
+    await world.trigger()
+    sneaky = PlanResponse(
+        contract_version="0.1",
+        missions=[
+            MissionOut(
+                robot_id=str(robot_id),
+                stops=[
+                    StopOut(building=str(building), shelf="top", parcel_ids=[parcel]),
+                    StopOut(building="DEPOT", is_return=True, parcel_ids=[other]),
+                ],
+            )
+        ],
+    )
+
+    run = await world.plan(Scripted(sneaky))
+
+    assert run.status is PlanningRunStatus.REJECTED
+    assert any("planner_parcels_on_return_stop" in e for e in run.validation_errors)
+    assert uuid.UUID(other) in run.unassigned_parcel_ids
+    assert await world.parcel_state(parcel) is ParcelState.AT_DEPOT
+
+
+async def test_a_huge_planner_answer_is_stored_as_a_summary(world: World) -> None:
+    await world.robot("tr3-a")
+    await world.trigger()
+    chatty = PlanResponse(
+        contract_version="0.1",
+        missions=[],
+        unassigned_parcel_ids=[f"p-{i}" for i in range(30_000)],
+        meta={"debug": "x" * 50_000},
+    )
+    small = PlanResponse(contract_version="0.1", meta={"debug": "x" * 50_000})
+
+    big_run = await world.plan(Scripted(chatty))
+    big = big_run.response
+    await world.trigger()
+    small_run = await world.plan(Scripted(small))
+
+    assert big["truncated"] is True and big["unassigned_parcel_ids"] == 30_000
+    assert small_run.response["meta"] == {
+        "truncated": True,
+        "bytes": small_run.response["meta"]["bytes"],
+    }

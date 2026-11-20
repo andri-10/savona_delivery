@@ -16,6 +16,7 @@ import asyncpg
 
 from app.adapters.notify.factory import get_notifier
 from app.adapters.planner.factory import get_planner
+from app.adapters.planner.http_client import HttpPlanner
 from app.adapters.robots.factory import get_robot_gateway
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_sessionmaker
@@ -28,6 +29,14 @@ from app.workers.dispatcher import Dispatcher
 from app.workers.orchestrator import Orchestrator
 
 logger = logging.getLogger("app.workers")
+
+
+async def _log_planner_health(planner: HttpPlanner) -> None:
+    if await planner.health():
+        logger.info("Planner service at PLANNER_URL is healthy")
+    else:
+        logger.warning("Planner service at PLANNER_URL does not answer /health")
+
 
 WORKER_LOCK_ID = 4242
 # The active worker notices a lost lock within LOCK_CHECK_S + LOCK_CHECK_TIMEOUT_S; a standby
@@ -123,7 +132,10 @@ async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -
         position_event_s=settings.telemetry_position_event_seconds,
         planned_timeout_s=settings.telemetry_planned_timeout_seconds,
     )
-    orchestrator = Orchestrator(get_sessionmaker(), get_planner(), get_robot_gateway(), settings)
+    planner = get_planner()
+    if isinstance(planner, HttpPlanner):  # tell the operator now, never delaying the worker
+        health_check = asyncio.create_task(_log_planner_health(planner))  # noqa: F841, RUF006
+    orchestrator = Orchestrator(get_sessionmaker(), planner, get_robot_gateway(), settings)
     try:
         await asyncio.gather(
             supervise("orchestrator", lambda: orchestrator.run(stop), stop),

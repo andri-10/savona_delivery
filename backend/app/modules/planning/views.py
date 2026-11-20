@@ -2,7 +2,6 @@
 
 import statistics
 import uuid
-from collections import defaultdict
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -13,6 +12,8 @@ from app.core.clock import clock
 from app.core.config import Settings
 from app.core.errors import AppError, require_aware
 from app.core.pagination import Page, PageParams
+from app.modules.customers import service as customers_service
+from app.modules.energy import service as energy_service
 from app.modules.fleet import service as fleet_service
 from app.modules.fleet.schemas import MissionState
 from app.modules.parcels import service as parcels_service
@@ -20,6 +21,7 @@ from app.modules.planning import service
 from app.modules.planning.models import PlanningRun
 from app.modules.planning.schemas import (
     KpisOut,
+    LevelChargingOut,
     PlanningRunDetailOut,
     PlanningRunOut,
     PlanningRunStatus,
@@ -146,38 +148,41 @@ async def kpis(
         waits["all"].append(seconds)
         waits["locked" if locked else "open"].append(seconds)
 
-    missions = await fleet_service.missions_started_between(session, start, end)
-    per_robot: dict[uuid.UUID, list[fleet_service.MissionTimes]] = defaultdict(list)
-    for m in missions:
-        per_robot[m.robot_id].append(m)
-    period_s = (end - start).total_seconds()
+    # Travel time and utilization per robot (every robot, also idle ones).
     robots = []
     fleet_travel = 0.0
-    for robot_id, ms in sorted(per_robot.items(), key=lambda kv: kv[1][0].robot_name):
-        travel = sum(
-            (m.finished_at - m.started_at).total_seconds()
-            for m in ms
-            if m.started_at and m.finished_at
-        )
-        fleet_travel += travel
+    for t in await fleet_service.robot_times(
+        session, start, end, settings.telemetry_sample_seconds
+    ):
+        fleet_travel += t.mission_s
         robots.append(
             RobotKpiOut(
-                robot_id=robot_id,
-                robot_name=ms[0].robot_name,
-                travel_time_s=round(travel, 1),
-                # Online time is not tracked yet: share of the period spent on missions.
-                utilization=round(min(1.0, travel / period_s), 3) if period_s else 0.0,
-                missions=len(ms),
+                robot_id=t.robot_id,
+                robot_name=t.robot_name,
+                travel_time_s=round(t.mission_s, 1),
+                utilization=round(min(1.0, t.mission_s / t.online_s), 3) if t.online_s else 0.0,
+                missions=t.missions,
             )
         )
+    # Completion rate: missions started in the period that completed.
+    missions = await fleet_service.missions_started_between(session, start, end)
     completed = sum(1 for m in missions if m.state is MissionState.COMPLETED)
 
+    charging = await energy_service.charging_per_level(session, start, end)
     runs = list(
         await session.scalars(
             select(PlanningRun).where(PlanningRun.started_at >= start, PlanningRun.started_at < end)
         )
     )
-    durations = [float(r.duration_ms) for r in runs if r.duration_ms is not None]
+    # Planner execution time: runs that called the planner (skipped runs never do; a FAILED run
+    # counts only when the planner itself failed, not an internal error before the call).
+    durations = [
+        float(r.duration_ms)
+        for r in runs
+        if r.duration_ms is not None
+        and r.status in PLANNER_CALLED
+        and not (r.status is PlanningRunStatus.FAILED and not (r.error or "").startswith("planner"))
+    ]
     return KpisOut(
         **{"from": start},
         to=end,
@@ -195,10 +200,47 @@ async def kpis(
             open_s=_mean(waits["open"]),
             locked_s=_mean(waits["locked"]),
         ),
-        avg_delivery_delay_s=None,  # needs the window each delivery fell in (later)
+        avg_delivery_delay_s=await _delivery_delay(session, settings, start, end),
         fleet_travel_time_s=round(fleet_travel, 1),
         robots=robots,
-        charging_per_level=[],  # charging sessions arrive with the energy module (P5)
+        charging_per_level=[
+            LevelChargingOut(level=level, charging_time_s=round(charging.get(level, 0.0), 1))
+            for level in (1, 2, 3, 4)
+        ],
         planner_avg_ms=_mean(durations),
         planning_runs=len(runs),
     )
+
+
+PLANNER_CALLED = (PlanningRunStatus.SUCCEEDED, PlanningRunStatus.REJECTED, PlanningRunStatus.FAILED)
+
+
+async def _delivery_delay(
+    session: AsyncSession, settings: Settings, start: datetime, end: datetime
+) -> float | None:
+    """Mean lateness of collected parcels whose customer had time windows that day: 0 inside
+    a window (or before the first one), else the time since the last window ended. Uses the
+    customer's current windows (not a history)."""
+    delivered = await fleet_service.deliveries_between(session, start, end)
+    customers = await parcels_service.customers_of(session, [p for p, _ in delivered])
+    tz = ZoneInfo(settings.app_timezone)
+    delays: list[float] = []
+    windows_by_day: dict[object, dict[uuid.UUID, list[tuple[datetime, datetime]]]] = {}
+    for parcel_id, at in delivered:
+        customer = customers.get(parcel_id)
+        if customer is None:
+            continue
+        day = at.astimezone(tz).date()
+        if day not in windows_by_day:
+            windows_by_day[day] = await customers_service.windows_on(
+                session, sorted(set(customers.values())), day
+            )
+        windows = windows_by_day[day].get(customer)
+        if not windows:
+            continue  # available all day: never late
+        if any(a <= at < b for a, b in windows):
+            delays.append(0.0)
+            continue
+        ended = [b for _, b in windows if b <= at]
+        delays.append((at - max(ended)).total_seconds() if ended else 0.0)
+    return _mean(delays)

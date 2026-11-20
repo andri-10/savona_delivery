@@ -1,0 +1,51 @@
+[project]
+name = "savona-planner-mock"
+version = "0.1.0"
+description = "Stand-in for the PhD student's planner service: the reference planner behind the contract 0.1 HTTP API, with debug switches"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "httpx>=0.28",
+    "ruff>=0.8",
+    "mypy>=1.13",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# The planner code is the backend's (one copy): app.adapters.planner.{schemas,reference}.
+pythonpath = [".", "../backend"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF"]
+ignore = ["S101"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "planner_mock"]
+
+[tool.mypy]
+strict = true
+mypy_path = ["../backend"]
+packages = ["planner_mock"]
+
+[[tool.mypy.overrides]]
+# The backend's planner code is type-checked by the backend's own mypy run.
+module = ["app", "app.*"]
+follow_imports = "silent"

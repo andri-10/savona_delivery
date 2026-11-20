@@ -1,5 +1,6 @@
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 
 
 @dataclass(frozen=True)
@@ -125,6 +126,8 @@ class RobotStateChanged:
     robot_id: uuid.UUID
     from_state: str
     to_state: str
+    at: datetime | None = None  # None in events stored before P5
+    battery_pct: float | None = None
 
     def aggregate_key(self) -> str:
         return f"robot:{self.robot_id}"

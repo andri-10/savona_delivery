@@ -1,7 +1,8 @@
 """Demo data: `uv run python -m app.seed` (idempotent; matches rows by name or email).
 
 Loads the campus map (robot destinations + buildings) so customer sign-up works on a fresh
-database, the demo fleet from ROBOTS_CONFIG (2 x TR3 + 1 x TR4 on the docker fake robots
+database, the energy equipment from the docs (charging bases, batteries, depot PV/EMS), the demo
+fleet from ROBOTS_CONFIG (2 x TR3 + 1 x TR4 on the docker fake robots
 unless a local robots.yaml says otherwise) and one verified demo account per role (only with
 fake robots, never in prod).
 Existing robots and accounts are never overwritten.
@@ -23,6 +24,7 @@ from app.core.config import Settings, get_settings
 from app.core.db import dispose_engine, get_sessionmaker
 from app.core.logging import configure_logging
 from app.modules.customers import service as customers_service
+from app.modules.energy import service as energy_service
 from app.modules.fleet import service as fleet_service
 from app.modules.fleet.robots_config import load_robots_config
 from app.modules.fleet.schemas import DestinationKind
@@ -108,12 +110,13 @@ async def main(demo_users: bool = True) -> None:
     async with get_sessionmaker()() as session:
         destinations, buildings = await seed_campus(session)
         created, existing = await seed_robots(session)
+        equipment, _ = await energy_service.seed_equipment(session)
         accounts = await seed_demo_users(session, settings) if demo_users else []
         await session.commit()
     await dispose_engine()
     print(
         f"Seeded {destinations} robot destinations, {buildings} buildings and "
-        f"{created} robots ({existing} already there)."
+        f"{created} robots ({existing} already there), {equipment} new equipment rows."
     )
     for a in accounts:
         if not a.created:

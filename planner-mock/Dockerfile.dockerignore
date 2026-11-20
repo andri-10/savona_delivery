@@ -1,0 +1,11 @@
+# The build context is the repository root: send only what the image needs.
+*
+!planner-mock/pyproject.toml
+!planner-mock/uv.lock
+!planner-mock/planner_mock
+!backend/app/__init__.py
+!backend/app/adapters/__init__.py
+!backend/app/adapters/planner/__init__.py
+!backend/app/adapters/planner/schemas.py
+!backend/app/adapters/planner/reference.py
+**/__pycache__

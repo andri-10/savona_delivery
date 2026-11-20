@@ -9,6 +9,7 @@ re-checks that robots are still idle and parcels still at the depot; stale parts
 """
 
 import asyncio
+import json
 import logging
 import math
 import time
@@ -24,8 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.energy.static import level_at
-from app.adapters.planner.base import PlannerClient
+from app.adapters.planner.base import PlannerClient, PlannerError
 from app.adapters.planner.schemas import (
     CONTRACT_VERSION,
     BuildingIn,
@@ -46,6 +46,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.events import SessionFactory
 from app.modules.customers import service as customers_service
+from app.modules.energy import service as energy_service
 from app.modules.fleet import repository as fleet_repo
 from app.modules.fleet import service as fleet_service
 from app.modules.fleet.models import Robot, RobotDestination
@@ -231,8 +232,13 @@ async def _execute(
         response = await asyncio.wait_for(
             planner.plan(snap.request), timeout=settings.planner_timeout_s
         )
-    except Exception as exc:  # planner error or timeout: nothing changes
-        reason = "timed out" if isinstance(exc, TimeoutError) else f"error ({type(exc).__name__})"
+    except Exception as exc:  # planner error or timeout: nothing changes, never retried here
+        if isinstance(exc, TimeoutError):
+            reason = "timed out"
+        elif isinstance(exc, PlannerError):
+            reason = f"failed: {exc}"  # fixed texts (http_client.py), never the planner's answer
+        else:
+            reason = f"error ({type(exc).__name__})"
         logger.warning("Planner %s: %s", planner.name, reason)
         await _finish(
             sessions,
@@ -280,7 +286,7 @@ async def _execute(
         started,
         status=status,
         request=request_json,
-        response=response.model_dump(mode="json"),
+        response=_stored_response(response),
         problems=outcome.problems,
         mission_ids=created,
         missions_planned=len(created) if not run.dry_run else len(outcome.accepted),
@@ -290,6 +296,30 @@ async def _execute(
         error=note,
         alert=AlertCode.plan_rejected if outcome.problems else None,
     )
+
+
+MAX_STORED_META_BYTES = 16 * 1024
+MAX_STORED_RESPONSE_BYTES = 256 * 1024
+
+
+def _stored_response(response: PlanResponse) -> dict[str, Any]:
+    """What the run keeps of the planner's answer: all of it when small, a summary when not (a
+    chatty planner would otherwise add megabytes per run, every rescan)."""
+    data = response.model_dump(mode="json")
+    meta_size = len(json.dumps(data.get("meta", {})))
+    if meta_size > MAX_STORED_META_BYTES:
+        data["meta"] = {"truncated": True, "bytes": meta_size}
+    size = len(json.dumps(data))
+    if size > MAX_STORED_RESPONSE_BYTES:
+        return {
+            "contract_version": response.contract_version[:10],
+            "truncated": True,
+            "bytes": size,
+            "missions": len(response.missions),
+            "charging": len(response.charging),
+            "unassigned_parcel_ids": len(response.unassigned_parcel_ids),
+        }
+    return data
 
 
 async def _load_run(sessions: SessionFactory, run_id: uuid.UUID) -> PlanningRun:
@@ -333,6 +363,7 @@ async def _snapshot(
         )
         day = now.astimezone(ZoneInfo(settings.app_timezone)).date()
         windows = await customers_service.windows_on(session, sorted(homes), day)
+        energy = await energy_service.level_at(session, now)  # L(t) from the EnergyProvider
         trigger_kinds = list(
             await session.scalars(
                 select(PlanningTriggerRow.kind)
@@ -351,7 +382,6 @@ async def _snapshot(
             return None
 
     statuses = await asyncio.gather(*(read(r) for r in robots))
-    energy = level_at(now, settings)
     snaps: dict[str, _RobotSnap] = {}
     for robot, status in zip(robots, statuses, strict=True):
         home = (
@@ -554,6 +584,8 @@ def _contract_problems(
         problems.append("planner_return_not_last")
     if rs.return_point is None or mission.stops[-1].building != rs.return_point.name:
         problems.append("planner_wrong_return_point")
+    if mission.stops[-1].parcel_ids:
+        problems.append("planner_parcels_on_return_stop")
     for s in mission.stops[:-1]:
         if s.building not in snap.buildings:
             problems.append("planner_unknown_building")
@@ -810,6 +842,11 @@ async def recover_interrupted(sessions: SessionFactory) -> int:
 
 async def parcels_waiting(session: AsyncSession, settings: Settings) -> bool:
     return bool(await parcels_service.plannable(session, settings.parcel_retry_limit))
+
+
+async def next_energy_change(session: AsyncSession) -> datetime:
+    """When L(t) may change next (a slot boundary of the EMS schedule)."""
+    return await energy_service.next_level_change(session, clock.now())
 
 
 def rescan_due(last: datetime | None, settings: Settings) -> bool:

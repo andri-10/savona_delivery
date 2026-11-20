@@ -31,6 +31,7 @@ async def test_courier_to_customer_with_a_timeout_a_replan_and_a_charging_decisi
         mailpit=os.environ.get("E2E_MAILPIT_URL", Config.mailpit),
         fake_robots=tuple(u.strip() for u in fakes.split(",")) if fakes else Config.fake_robots,
         log=lambda _: None,
+        planner=os.environ.get("E2E_PLANNER") or None,
     )
 
     passed = await run(cfg)

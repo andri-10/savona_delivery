@@ -89,9 +89,12 @@ async def trigger_planning(
     "/kpis",
     response_model=KpisOut,
     summary="KPIs over a period (default: today, at most 31 days)",
-    description="Computed from our records. Not available yet (null / empty): delivery delay "
-    "against time windows, charging time per EMS level (charging sessions come with P5); "
-    "utilization is mission time over the period (online time is not tracked yet).",
+    description="Computed from our records; every definition is in docs/kpis.md. Waiting time: "
+    "depot arrival → robot at the building. Travel time: mission time (dispatch → back) "
+    "clipped to the period. Utilization: mission time / online time (telemetry). Charging "
+    "time per EMS level: charging sessions split by the L(t) in force at each moment. "
+    "Planner time: runs that called the planner. Delivery delay: collected parcels after "
+    "their customer's time window (null when nobody had windows).",
     openapi_extra=reqs("AD-5"),
 )
 async def get_kpis(
