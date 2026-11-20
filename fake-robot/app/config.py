@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     auto_tap_probability: float = 0.8  # chance a simulated customer taps at a stop
     seed: int | None = None  # reproducible taps
     debug_endpoints: bool = True
+    # rosbridge simulation (WebSocket on the API port, path /): topics under /<ns>/...
+    ros_namespace: str | None = None  # default: robot_id with "-" → "_" (tr3-1 → tr3_1)
+    rosbridge_battery_hz: float = 1.0
+    rosbridge_odom_hz: float = 5.0
 
 
 class Destination(BaseModel):

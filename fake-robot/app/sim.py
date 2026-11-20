@@ -66,6 +66,9 @@ class FakeRobot:
     # that times out on purpose, whatever the auto-tap probability.
     no_show: set[str] = field(default_factory=set)
     wrong_codes: int = 0  # keypad entries that did not match the mission's access code
+    # Customer taps that made the robot leave a stop (rosbridge `input_at_waypoint/input`).
+    # Never reset: the rosbridge simulation publishes the increase.
+    taps_total: int = 0
     time_scale: float = 1.0  # background clock; 0 = frozen (tests then use /debug/step)
     _mission_type: MissionType | None = None
     _tap_requested: bool = False
@@ -104,6 +107,29 @@ class FakeRobot:
     @property
     def busy(self) -> bool:
         return self.occupied or self.forced_occupied
+
+    @property
+    def moving(self) -> bool:
+        return (
+            self.occupied
+            and bool(self.destinations)
+            and self.wait_remaining <= 0
+            and self.navigation_is_fine
+            and self.battery_wh > 0
+            and not self.charging
+        )
+
+    @property
+    def docked(self) -> bool:
+        charger = next(
+            (d for d in self.known_destinations if d.name == self.settings.charging_destination),
+            None,
+        )
+        return (
+            charger is not None
+            and math.isclose(self.x, charger.x, abs_tol=0.01)
+            and math.isclose(self.y, charger.y, abs_tol=0.01)
+        )
 
     def status(self) -> dict[str, Any]:
         """Exactly the keys, order and types of the manual's `GET /status` example."""
@@ -279,8 +305,10 @@ class FakeRobot:
     def _leave_stop(self, outcome: Literal["tapped", "timed_out"]) -> None:
         name = self.destinations[self.index].name
         self.stop_log.append(StopLog(self.index, name, outcome, round(self.wait_remaining, 2)))
-        if outcome == "tapped" and self.access_code is not None:
-            self.door_opened = True  # TR4: the right code opened (and closed) the door
+        if outcome == "tapped":
+            self.taps_total += 1
+            if self.access_code is not None:
+                self.door_opened = True  # TR4: the right code opened (and closed) the door
         self.wait_remaining, self._tap_requested, self._auto_tap_at = 0.0, False, None
         self.index += 1
 
@@ -295,16 +323,7 @@ class FakeRobot:
             self.charging = False  # full: stays docked, idle
 
     def _charge_if_docked(self) -> None:
-        charger = next(
-            (d for d in self.known_destinations if d.name == self.settings.charging_destination),
-            None,
-        )
-        docked = (
-            charger is not None
-            and math.isclose(self.x, charger.x, abs_tol=0.01)
-            and math.isclose(self.y, charger.y, abs_tol=0.01)
-        )
-        self.charging = docked and self.battery_wh < self.settings.battery_wh
+        self.charging = self.docked and self.battery_wh < self.settings.battery_wh
 
     def _check_known(self, destinations: list[Destination]) -> None:
         """The real robot drives to any pose; the fake refuses poses that are not on its map so

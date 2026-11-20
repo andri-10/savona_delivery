@@ -18,6 +18,8 @@ from app.adapters.notify.factory import get_notifier
 from app.adapters.planner.factory import get_planner
 from app.adapters.planner.http_client import HttpPlanner
 from app.adapters.robots.factory import get_robot_gateway
+from app.adapters.robots.tactile_rosbridge import RosbridgeHub
+from app.core.clock import clock
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_sessionmaker
 from app.core.logging import configure_logging
@@ -124,6 +126,7 @@ async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -
         retry_base_seconds=settings.outbox_retry_base_seconds,
     )
     listener = PgListener(dsn, {OUTBOX_CHANNEL: lambda _: wake.set()}, on_connect=wake.set)
+    ros = RosbridgeHub(settings, now=clock.now) if RosbridgeHub.enabled_for(settings) else None
     telemetry = Telemetry(
         sessions=get_sessionmaker(),
         gateway=get_robot_gateway(),
@@ -131,6 +134,7 @@ async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -
         sample_s=settings.telemetry_sample_seconds,
         position_event_s=settings.telemetry_position_event_seconds,
         planned_timeout_s=settings.telemetry_planned_timeout_seconds,
+        ros=ros,
     )
     planner = get_planner()
     if isinstance(planner, HttpPlanner):  # tell the operator now, never delaying the worker
@@ -152,6 +156,8 @@ async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -
         )
     finally:
         stop.set()
+        if ros is not None:
+            ros.close()
         with contextlib.suppress(*DB_ERRORS):
             await lock_conn.close(timeout=5)
 

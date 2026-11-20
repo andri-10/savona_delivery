@@ -113,7 +113,13 @@ class Settings(BaseSettings):
     # A PLANNED mission never dispatched after this (its dispatch step failed): its parcels are
     # released back to the depot (never sent).
     telemetry_planned_timeout_seconds: float = Field(default=600, ge=60)
+    # rosbridge telemetry (subscribe only) next to /status polling: lan robots on
+    # ROSBRIDGE_PORT, fake robots on their API port; never in cloud mode.
     rosbridge_enabled: bool = True
+    rosbridge_port: int = Field(default=9090, ge=1, le=65535)
+    # A topic silent this long gives no evidence (polling decides alone).
+    rosbridge_stale_seconds: float = Field(default=10, ge=1, le=300)
+    rosbridge_reconnect_max_seconds: float = Field(default=30, ge=1, le=600)
 
     # mission validation (planning/validation.py)
     parcels_per_shelf: int = Field(default=1, ge=1, le=3)  # paper: one parcel per shelf

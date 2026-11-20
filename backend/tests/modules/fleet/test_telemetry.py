@@ -9,7 +9,8 @@ from httpx import AsyncClient
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.robots.base import RobotStatus
+from app.adapters.robots.base import RobotRef, RobotStatus
+from app.adapters.robots.tactile_rosbridge import RosReading
 from app.core.clock import FixedClock
 from app.modules.fleet.dispatch import dispatch_mission
 from app.modules.fleet.interpret import Rules
@@ -52,9 +53,13 @@ class Run:
         self.session, self.telemetry, self.clock = session, telemetry, clock
         self.mission_id, self.robot_id, self.route = mission_id, robot_id, route
 
-    async def read(self, after_s: float = 2, **status_changes: Any) -> None:
+    async def read(
+        self, after_s: float = 2, ros: RosReading | None = None, **status_changes: Any
+    ) -> None:
         self.clock.advance(timedelta(seconds=after_s))
-        await self.telemetry.apply(self.robot_id, self._status(**status_changes), self.clock.now())
+        await self.telemetry.apply(
+            self.robot_id, self._status(**status_changes), self.clock.now(), ros=ros
+        )
 
     async def silent(self, after_s: float) -> None:
         self.clock.advance(timedelta(seconds=after_s))
@@ -513,3 +518,61 @@ async def test_a_mission_refused_before_sending_does_not_hold_the_robot(
 
     db_session.expire_all()
     assert (await db_session.get(Robot, robot_id)).on_hold is False  # type: ignore[union-attr]
+
+
+# ---------- rosbridge evidence (P5) ----------
+
+
+async def test_a_tap_seen_on_rosbridge_delivers_where_polling_alone_times_out_b8(
+    run: Run, dispatcher: Dispatcher
+) -> None:
+    await run.read(wait_remaining_time=60.0)
+    await run.read(wait_remaining_time=1.5)
+    tapped_at = run.clock.now() + timedelta(seconds=1)
+    ros = RosReading(connected=True, taps=(tapped_at,), speed_mps=0.7)
+    await run.read(ros=ros, current_destination_index=1)  # the countdown alone: timed out
+
+    assert (await run.stop(1)).outcome is StopOutcome.CONFIRMED
+    assert (await run.robot()).speed_mps == 0.7  # odom, not estimated
+    await run.read(current_destination_index=1, occupied=False)
+    await drain(dispatcher)
+    assert await run.parcel_states() == [ParcelState.DELIVERED]
+
+
+async def test_without_a_tap_rosbridge_changes_nothing(run: Run, dispatcher: Dispatcher) -> None:
+    await run.read(wait_remaining_time=60.0)
+    await run.read(wait_remaining_time=1.5)
+    await run.read(ros=RosReading(connected=True), current_destination_index=1)
+
+    assert (await run.stop(1)).outcome is StopOutcome.TIMED_OUT
+
+
+class StubHub:
+    def __init__(self, reading: RosReading | None) -> None:
+        self.value = reading
+        self.asked: list[str] = []
+
+    def reading(self, robot: RobotRef, at: Any) -> RosReading | None:
+        self.asked.append(robot.name)
+        return self.value
+
+
+async def test_each_poll_asks_rosbridge_and_uses_its_charging_flag(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    from tests.factories import make_robot
+
+    robot = await make_robot(db_session, name="tr3-ros")
+    await db_session.commit()
+    hub = StubHub(RosReading(connected=True, charging=True, speed_mps=0.0))
+    telemetry = Telemetry(
+        sessions=worker_sessions,
+        gateway=FakeGateway(),
+        rules=RULES,
+        ros=hub,  # type: ignore[arg-type]
+    )
+
+    result = await telemetry.poll(robot.id)
+
+    assert hub.asked == ["tr3-ros"]
+    assert result is not None and result.robot_state is RobotState.CHARGING

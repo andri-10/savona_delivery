@@ -28,6 +28,8 @@ x-backend: &backend
       condition: service_healthy
 
 x-fake-robot: &fake-robot
+  # REST API of the manual on :18080, plus a read-only rosbridge simulation (WebSocket on the
+  # same port, topics /<robot_id with "_">/battery_state, odom, input_at_waypoint/input).
   build: ./fake-robot
   image: savona-delivery/fake-robot:dev
   # Same campus map as `python -m app.seed`, so robots and backend agree on destinations.

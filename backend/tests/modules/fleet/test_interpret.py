@@ -20,6 +20,7 @@ from app.modules.fleet.interpret import (
     Left,
     MissionView,
     RobotView,
+    RosView,
     Rules,
     StopView,
     WentOffline,
@@ -122,8 +123,13 @@ def run(
     curr: RobotStatus | None,
     m: MissionView | None = None,
     rules: Rules = RULES,
+    ros: RosView | None = None,
 ) -> tuple[RobotState, list[Any]]:
-    result = interpret(prev, curr, NOW, m, rules)
+    result = interpret(prev, curr, NOW, m, rules, ros)
+    if ros is None:
+        # Polling only: an empty rosbridge view (socket down, topics stale) decides the same.
+        same = interpret(prev, curr, NOW, m, rules, RosView())
+        assert (same.robot_state, same.facts) == (result.robot_state, result.facts)
     return result.robot_state, result.facts
 
 
@@ -446,3 +452,114 @@ def replace_battery(curr: RobotStatus, pct: float) -> RobotStatus:
 
 def test_a_mission_we_did_not_send_keeps_the_robot_busy() -> None:
     assert run(robot(), status(("B2", "DEPOT"))) == (RobotState.DELIVERING, [])
+
+
+# ---------- rosbridge evidence (P5): only ever adds to polling ----------
+
+
+def left_at(m: MissionView, seq: int, seconds_ago: float) -> MissionView:
+    stops = tuple(
+        replace(s, left=True, arrived=True, left_at=ago(seconds_ago)) if s.seq == seq else s
+        for s in m.stops
+    )
+    return replace(m, stops=stops)
+
+
+@pytest.mark.parametrize(
+    ("taps_s_ago", "outcome"),
+    [
+        pytest.param((), StopOutcome.TIMED_OUT, id="no tap: the heuristic decides"),
+        pytest.param((30,), StopOutcome.CONFIRMED, id="tapped while waiting"),
+        pytest.param((58,), StopOutcome.CONFIRMED, id="tapped right after the claim + guard"),
+        pytest.param((59.5,), StopOutcome.TIMED_OUT, id="within the guard after the claim"),
+        pytest.param((61,), StopOutcome.TIMED_OUT, id="tap before this mission was claimed"),
+        pytest.param((-1,), StopOutcome.TIMED_OUT, id="tap after this reading"),
+    ],
+)
+def test_a_rosbridge_tap_confirms_a_stop_the_countdown_timed_out_b8(
+    taps_s_ago: tuple[float, ...], outcome: StopOutcome
+) -> None:
+    """Never seen waiting long enough (e.g. a 60 s gap): polling says TIMED_OUT; the customer's
+    tap on input_at_waypoint/input says collected."""
+    prev = robot(last_seen_at=ago(60), last_index=0, last_wait_s=30.0)
+    ros = RosView(taps=tuple(ago(s) for s in taps_s_ago))
+    m = mission(arrived=(1,), claimed_s_ago=61)
+
+    facts = run(prev, status(ROUTE, current_destination_index=1), m, ros=ros)[1]
+
+    assert facts == [Left(1, outcome)]
+
+
+def test_a_tap_from_the_previous_stop_never_confirms_the_next_one() -> None:
+    m = left_at(mission(arrived=(1, 2), claimed_s_ago=600), 1, seconds_ago=120)
+    prev = robot(last_seen_at=ago(60), last_index=1, last_wait_s=30.0)
+    curr = status(ROUTE, current_destination_index=2)
+
+    late_from_stop_1 = RosView(taps=(ago(119),))  # within the guard after leaving stop 1
+    assert run(prev, curr, m, ros=late_from_stop_1)[1] == [Left(2, StopOutcome.TIMED_OUT)]
+    at_stop_2 = RosView(taps=(ago(125), ago(40)))
+    assert run(prev, curr, m, ros=at_stop_2)[1] == [Left(2, StopOutcome.CONFIRMED)]
+
+
+def test_with_several_stops_passed_in_one_reading_taps_are_not_used() -> None:
+    prev = robot(last_seen_at=ago(300), last_index=0, last_wait_s=0)
+    ros = RosView(taps=(ago(200), ago(100)))
+    facts = run(prev, status(ROUTE, current_destination_index=2), mission(), ros=ros)[1]
+    assert facts == [
+        Arrived(1),
+        Left(1, StopOutcome.TIMED_OUT),
+        Arrived(2),
+        Left(2, StopOutcome.TIMED_OUT),
+    ]
+
+
+def test_a_tap_never_turns_a_collected_stop_into_anything_else() -> None:
+    prev = robot(last_seen_at=ago(2), last_index=0, last_wait_s=40.0)
+    facts = run(
+        prev, status(ROUTE, current_destination_index=1), mission(arrived=(1,)), ros=RosView()
+    )[1]
+    assert facts == [Left(1, StopOutcome.CONFIRMED)]
+
+
+AT_CHARGER: dict[str, Any] = {"x": -2.5, "y": 1.2}
+
+
+@pytest.mark.parametrize(
+    ("prev_state", "charging", "pct", "expected", "facts"),
+    [
+        pytest.param(RobotState.IDLE, True, 60.0, RobotState.CHARGING, [], id="flag: charging"),
+        pytest.param(
+            RobotState.CHARGING, False, 97.0, RobotState.IDLE, [ChargingDone(97.0)], id="done"
+        ),
+        pytest.param(
+            RobotState.CHARGING,
+            True,
+            100.0,
+            RobotState.IDLE,
+            [ChargingDone(100.0)],
+            id="charge-done level reached",
+        ),
+        pytest.param(
+            RobotState.GOING_TO_CHARGE, False, 60.0, RobotState.IDLE, [], id="docked, not yet"
+        ),
+        pytest.param(
+            RobotState.CHARGING, None, 60.4, RobotState.CHARGING, [], id="stale: heuristic"
+        ),
+    ],
+)
+def test_the_battery_state_charging_flag_decides_when_fresh_b3(
+    prev_state: RobotState,
+    charging: bool | None,
+    pct: float,
+    expected: RobotState,
+    facts: list[Any],
+) -> None:
+    prev = robot(state=prev_state, battery_pct=60.0)
+    curr = status(battery_percentage=pct, **AT_CHARGER)
+    assert run(prev, curr, ros=RosView(charging=charging)) == (expected, facts)
+
+
+def test_the_charging_flag_never_hides_a_mission_in_progress() -> None:
+    curr = status(ROUTE, current_destination_index=0)
+    state = run(robot(), curr, mission(), ros=RosView(charging=True))[0]
+    assert state is RobotState.DELIVERING
