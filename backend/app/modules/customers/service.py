@@ -111,13 +111,20 @@ async def get_building_admin(session: AsyncSession, building_id: uuid.UUID) -> B
 
 
 async def _check_destination(session: AsyncSession, destination_id: uuid.UUID | None) -> None:
-    if (
-        destination_id is not None
-        and await fleet_service.get_destination(session, destination_id) is None
-    ):
+    if destination_id is None:
+        return
+    destination = await fleet_service.get_destination(session, destination_id)
+    if destination is None:
         raise AppError(
             "unknown_destination",
             "This robot destination does not exist",
+            422,
+            {"destination_id": str(destination_id)},
+        )
+    if destination.stale:
+        raise AppError(
+            "destination_stale",
+            "This robot destination is no longer on the Tactile cloud map",
             422,
             {"destination_id": str(destination_id)},
         )

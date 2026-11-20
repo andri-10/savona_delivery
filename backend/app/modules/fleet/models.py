@@ -19,6 +19,7 @@ from app.core.db import Base, TimestampMixin, UUIDPrimaryKeyMixin, str_enum
 from app.modules.fleet.schemas import (
     AbortReason,
     DestinationKind,
+    DestinationSyncStatus,
     MissionState,
     MissionType,
     RobotModel,
@@ -47,6 +48,31 @@ class RobotDestination(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     kind: Mapped[DestinationKind] = mapped_column(str_enum(DestinationKind, "destination_kind"))
     synced_at: Mapped[datetime | None]
     stale: Mapped[bool] = mapped_column(default=False)
+
+
+class DestinationSync(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One admin-triggered pull of the Tactile cloud destinations (read-only there)."""
+
+    __tablename__ = "destination_syncs"
+
+    status: Mapped[DestinationSyncStatus] = mapped_column(
+        str_enum(DestinationSyncStatus, "destination_sync_status", 10)
+    )
+    started_at: Mapped[datetime]
+    finished_at: Mapped[datetime]
+    created: Mapped[int] = mapped_column(default=0)
+    updated: Mapped[int] = mapped_column(default=0)
+    unchanged: Mapped[int] = mapped_column(default=0)
+    stale: Mapped[int] = mapped_column(default=0)
+    deleted: Mapped[int] = mapped_column(default=0)
+    invalid: Mapped[int] = mapped_column(default=0)
+    conflicts: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    sources_ok: Mapped[int] = mapped_column(default=0)
+    sources_failed: Mapped[int] = mapped_column(default=0)
+    error: Mapped[str | None] = mapped_column(String(200))
+    triggered_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
 
 
 class Robot(UUIDPrimaryKeyMixin, TimestampMixin, Base):

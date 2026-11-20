@@ -726,9 +726,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Result of the last destination sync
+         * @description 404 `no_sync_yet` before the first sync.
+         */
+        get: operations["admin_last_destination_sync"];
         put?: never;
-        /** Pull destinations from the Tactile cloud (read-only on the cloud) */
+        /**
+         * Pull destinations from the Tactile cloud (read-only on the cloud)
+         * @description Reads `GET /items/Destination` with each robot's cloud token (fake robots: their own listing) and never writes upstream. Creates new names, updates moved ones; a destination gone from the cloud is deleted only if nothing uses it, else kept and marked `stale`. A partial listing (a robot failed) never marks or deletes anything. 409 `no_cloud_source` without any cloud token, 502 `cloud_unavailable` when no listing could be read; failed syncs are recorded too (`GET /admin/destinations/sync`).
+         */
         post: operations["admin_sync_destinations"];
         delete?: never;
         options?: never;
@@ -1441,31 +1448,85 @@ export interface components {
              * @description Last pull from the Tactile cloud
              */
             synced_at: string | null;
+            /**
+             * Stale
+             * @description No longer on the Tactile cloud map: kept because something uses it; planning and dispatch refuse it
+             */
+            stale: boolean;
         };
         /**
          * DestinationSyncOut
-         * @description A pull only: nothing is ever written to the Tactile cloud. `kind` and the building
-         *     mapping are local. Rows that vanished upstream are marked stale, never deleted while a
-         *     planned or running mission uses them.
+         * @description A pull only: nothing is ever written to the Tactile cloud (`GET /items/Destination` with
+         *     each robot's token; fake robots serve the same listing). `kind` and the building mapping are
+         *     local. A destination that vanished upstream is deleted only when nothing refers to it; one
+         *     still used by a building, a robot (return/charging point) or any mission is kept and marked
+         *     `stale` (missing), so planning and dispatch refuse it.
          */
         DestinationSyncOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            status: components["schemas"]["DestinationSyncStatus"];
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Synced At
+             * Format: date-time
+             * @description When the sync finished
+             */
+            synced_at: string;
             /** Created */
             created: number;
-            /** Updated */
+            /**
+             * Updated
+             * @description Existing destinations whose pose changed or came back
+             */
             updated: number;
             /** Unchanged */
             unchanged: number;
             /**
              * Stale
-             * @description Destinations no longer in the cloud (kept, marked stale)
+             * @description Missing upstream but still in use: kept, marked stale
              */
             stale: number;
             /**
-             * Synced At
-             * Format: date-time
+             * Deleted
+             * @description Missing upstream and used nowhere: removed
              */
-            synced_at: string;
+            deleted: number;
+            /**
+             * Invalid
+             * @description Cloud items skipped (name empty or over 100 characters)
+             */
+            invalid: number;
+            /**
+             * Conflicts
+             * @description Names two robots' listings disagree on (pose): left as they were
+             */
+            conflicts: string[];
+            /**
+             * Sources Ok
+             * @description Robots whose listing was read
+             */
+            sources_ok: number;
+            /** Sources Failed */
+            sources_failed: number;
+            /**
+             * Error
+             * @description Why the sync failed (fixed text)
+             */
+            error: string | null;
         };
+        /**
+         * DestinationSyncStatus
+         * @enum {string}
+         */
+        DestinationSyncStatus: "succeeded" | "partial" | "failed";
         /** EnergyOverviewOut */
         EnergyOverviewOut: {
             /**
@@ -6339,6 +6400,80 @@ export interface operations {
             };
         };
     };
+    admin_last_destination_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DestinationSyncOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
     admin_sync_destinations: {
         parameters: {
             query?: never;
@@ -6368,6 +6503,15 @@ export interface operations {
             };
             /** @description Authenticated, but this role may not use the endpoint */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

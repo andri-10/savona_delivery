@@ -12,7 +12,7 @@ from app.core.db import SessionDep
 from app.core.errors import error_responses, not_implemented
 from app.core.pagination import Page, PageDep
 from app.modules.customers import service as customers_service
-from app.modules.fleet import actions, service, views
+from app.modules.fleet import actions, destination_sync, service, views
 from app.modules.fleet.schemas import (
     DestinationKind,
     DestinationOut,
@@ -228,6 +228,7 @@ async def list_destinations(
                 building_id=mapped[d.id][0] if d.id in mapped else None,
                 building_name=mapped[d.id][1] if d.id in mapped else None,
                 synced_at=d.synced_at,
+                stale=d.stale,
             )
             for d in rows
         ],
@@ -240,12 +241,33 @@ async def list_destinations(
 @destinations_router.post(
     "/sync",
     response_model=DestinationSyncOut,
-    responses=error_responses(502),
+    responses=error_responses(409, 502),
     summary="Pull destinations from the Tactile cloud (read-only on the cloud)",
+    description="Reads `GET /items/Destination` with each robot's cloud token (fake robots: "
+    "their own listing) and never writes upstream. Creates new names, updates moved ones; a "
+    "destination gone from the cloud is deleted only if nothing uses it, else kept and marked "
+    "`stale`. A partial listing (a robot failed) never marks or deletes anything. 409 "
+    "`no_cloud_source` without any cloud token, 502 `cloud_unavailable` when no listing could "
+    "be read; failed syncs are recorded too (`GET /admin/destinations/sync`).",
     openapi_extra=reqs("AD-4"),
 )
-async def sync_destinations() -> DestinationSyncOut:
-    raise not_implemented("5")
+async def sync_destinations(
+    session: SessionDep, gateway: RobotGatewayDep, admin: AdminDep
+) -> DestinationSyncOut:
+    logger.info("Admin %s started a destination sync", admin.id)
+    return await destination_sync.sync_destinations(session, gateway, admin_id=admin.id)
+
+
+@destinations_router.get(
+    "/sync",
+    response_model=DestinationSyncOut,
+    responses=error_responses(404),
+    summary="Result of the last destination sync",
+    description="404 `no_sync_yet` before the first sync.",
+    openapi_extra=reqs("AD-4"),
+)
+async def last_destination_sync(session: SessionDep) -> DestinationSyncOut:
+    return await destination_sync.latest(session)
 
 
 @config_router.get(

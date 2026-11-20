@@ -108,7 +108,8 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | GET | `/admin/missions/{mission_id}` | Mission with stops, shelves, parcels and timestamps | bearer | 200 | 401, 403, 404, 422 | AD-1, AD-4, AD-5 |
 | POST | `/admin/missions/{mission_id}/loaded` | Depot staff confirm the robot is loaded: the mission may leave (B10) | bearer | 200 | 401, 403, 404, 409, 422 | AD-4 |
 | GET | `/admin/destinations` | Robot destinations (mirror of the Tactile cloud) | bearer | 200 | 401, 403, 422 | AD-4 |
-| POST | `/admin/destinations/sync` | Pull destinations from the Tactile cloud (read-only on the cloud) | bearer | 200 | 401, 403, 422, 502 | AD-4 |
+| GET | `/admin/destinations/sync` | Result of the last destination sync | bearer | 200 | 401, 403, 404, 422 | AD-4 |
+| POST | `/admin/destinations/sync` | Pull destinations from the Tactile cloud (read-only on the cloud) | bearer | 200 | 401, 403, 409, 422, 502 | AD-4 |
 | GET | `/admin/energy` | Current EMS level, thresholds, equipment and robot batteries | bearer | 200 | 401, 403, 422 | AD-3 |
 | PUT | `/admin/energy/settings` | Replace the fixed L(t) thresholds and daily schedule | bearer | 200 | 401, 403, 422 | AD-3 |
 | GET | `/admin/planning/status` | Is the planner running, pending triggers, last run | bearer | 200 | 401, 403, 422 | AD-5 |
@@ -140,7 +141,7 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | AD-1 | Parcel monitoring | `GET /admin/parcels`<br>`GET /admin/parcels/{parcel_id}`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/stream` |
 | AD-2 | Customer monitoring | `GET /admin/customers`<br>`GET /admin/customers/{customer_id}`<br>`GET /admin/buildings`<br>`POST /admin/buildings`<br>`GET /admin/buildings/{building_id}`<br>`PATCH /admin/buildings/{building_id}`<br>`DELETE /admin/buildings/{building_id}` |
 | AD-3 | Energy (EMS) monitoring | `GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/charge`<br>`GET /admin/energy`<br>`PUT /admin/energy/settings` |
-| AD-4 | Fleet monitoring | `GET /admin/system`<br>`GET /admin/buildings`<br>`PATCH /admin/buildings/{building_id}`<br>`GET /admin/robots`<br>`GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/stop`<br>`POST /admin/robots/{robot_id}/charge`<br>`POST /admin/robots/{robot_id}/say`<br>`POST /admin/robots/{robot_id}/hold`<br>`POST /admin/robots/{robot_id}/release`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`POST /admin/missions/{mission_id}/loaded`<br>`GET /admin/destinations`<br>`POST /admin/destinations/sync`<br>`GET /config/map`<br>`GET /admin/stream` |
+| AD-4 | Fleet monitoring | `GET /admin/system`<br>`GET /admin/buildings`<br>`PATCH /admin/buildings/{building_id}`<br>`GET /admin/robots`<br>`GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/stop`<br>`POST /admin/robots/{robot_id}/charge`<br>`POST /admin/robots/{robot_id}/say`<br>`POST /admin/robots/{robot_id}/hold`<br>`POST /admin/robots/{robot_id}/release`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`POST /admin/missions/{mission_id}/loaded`<br>`GET /admin/destinations`<br>`GET /admin/destinations/sync`<br>`POST /admin/destinations/sync`<br>`GET /config/map`<br>`GET /admin/stream` |
 | AD-5 | Planning monitoring | `GET /admin/system`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/planning/status`<br>`GET /admin/planning/runs`<br>`GET /admin/planning/runs/{run_id}`<br>`POST /admin/planning/trigger`<br>`GET /admin/planning/kpis`<br>`GET /admin/stream` |
 
 ## Additions beyond the outline §4 table

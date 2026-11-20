@@ -23,6 +23,23 @@ import {
 } from "./data";
 import { http, notFound, paginate, sseHeaders, sseStream, type Schemas } from "./http";
 
+const lastDestinationSync: Schemas["DestinationSyncOut"] = {
+  id: "00000000-0000-4000-8000-0000000000d5",
+  status: "succeeded",
+  started_at: new Date(Date.now() - 86_400_000).toISOString(),
+  synced_at: new Date(Date.now() - 86_400_000).toISOString(),
+  created: 0,
+  updated: 1,
+  unchanged: destinations.length - 1,
+  stale: 0,
+  deleted: 0,
+  invalid: 0,
+  conflicts: [],
+  sources_ok: 3,
+  sources_failed: 0,
+  error: null,
+};
+
 const accepted = (robot_id: string, action: Schemas["RobotActionOut"]["action"]) => ({
   robot_id,
   action,
@@ -189,9 +206,12 @@ export const adminHandlers = [
     const kind = query.get("kind");
     return response(200).json(paginate(destinations.filter((d) => !kind || d.kind === kind), request.url));
   }),
-  http.post("/api/v1/admin/destinations/sync", ({ response }) =>
-    response(200).json({ created: 0, updated: 1, unchanged: destinations.length - 1, stale: 0, synced_at: new Date().toISOString() }),
-  ),
+  http.post("/api/v1/admin/destinations/sync", ({ response }) => {
+    const now = new Date().toISOString();
+    Object.assign(lastDestinationSync, { id: crypto.randomUUID(), started_at: now, synced_at: now });
+    return response(200).json(lastDestinationSync);
+  }),
+  http.get("/api/v1/admin/destinations/sync", ({ response }) => response(200).json(lastDestinationSync)),
 
   // ---- energy (AD-3)
   http.get("/api/v1/admin/energy", ({ response }) => response(200).json(energyOverview())),

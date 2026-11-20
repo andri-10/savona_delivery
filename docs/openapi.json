@@ -4750,11 +4750,100 @@
       }
     },
     "/api/v1/admin/destinations/sync": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Result of the last destination sync",
+        "description": "404 `no_sync_yet` before the first sync.",
+        "operationId": "admin_last_destination_sync",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationSyncOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "x-requirements": [
+          "AD-4"
+        ]
+      },
       "post": {
         "tags": [
           "admin"
         ],
         "summary": "Pull destinations from the Tactile cloud (read-only on the cloud)",
+        "description": "Reads `GET /items/Destination` with each robot's cloud token (fake robots: their own listing) and never writes upstream. Creates new names, updates moved ones; a destination gone from the cloud is deleted only if nothing uses it, else kept and marked `stale`. A partial listing (a robot failed) never marks or deletes anything. 409 `no_cloud_source` without any cloud token, 502 `cloud_unavailable` when no listing could be read; failed syncs are recorded too (`GET /admin/destinations/sync`).",
         "operationId": "admin_sync_destinations",
         "responses": {
           "200": {
@@ -4809,6 +4898,16 @@
           },
           "403": {
             "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
             "content": {
               "application/json": {
                 "schema": {
@@ -7447,6 +7546,11 @@
             ],
             "title": "Synced At",
             "description": "Last pull from the Tactile cloud"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale",
+            "description": "No longer on the Tactile cloud map: kept because something uses it; planning and dispatch refuse it"
           }
         },
         "type": "object",
@@ -7459,19 +7563,40 @@
           "kind",
           "building_id",
           "building_name",
-          "synced_at"
+          "synced_at",
+          "stale"
         ],
         "title": "DestinationOut"
       },
       "DestinationSyncOut": {
         "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DestinationSyncStatus"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "synced_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Synced At",
+            "description": "When the sync finished"
+          },
           "created": {
             "type": "integer",
             "title": "Created"
           },
           "updated": {
             "type": "integer",
-            "title": "Updated"
+            "title": "Updated",
+            "description": "Existing destinations whose pose changed or came back"
           },
           "unchanged": {
             "type": "integer",
@@ -7480,24 +7605,76 @@
           "stale": {
             "type": "integer",
             "title": "Stale",
-            "description": "Destinations no longer in the cloud (kept, marked stale)"
+            "description": "Missing upstream but still in use: kept, marked stale"
           },
-          "synced_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Synced At"
+          "deleted": {
+            "type": "integer",
+            "title": "Deleted",
+            "description": "Missing upstream and used nowhere: removed"
+          },
+          "invalid": {
+            "type": "integer",
+            "title": "Invalid",
+            "description": "Cloud items skipped (name empty or over 100 characters)"
+          },
+          "conflicts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Conflicts",
+            "description": "Names two robots' listings disagree on (pose): left as they were"
+          },
+          "sources_ok": {
+            "type": "integer",
+            "title": "Sources Ok",
+            "description": "Robots whose listing was read"
+          },
+          "sources_failed": {
+            "type": "integer",
+            "title": "Sources Failed"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "Why the sync failed (fixed text)"
           }
         },
         "type": "object",
         "required": [
+          "id",
+          "status",
+          "started_at",
+          "synced_at",
           "created",
           "updated",
           "unchanged",
           "stale",
-          "synced_at"
+          "deleted",
+          "invalid",
+          "conflicts",
+          "sources_ok",
+          "sources_failed",
+          "error"
         ],
         "title": "DestinationSyncOut",
-        "description": "A pull only: nothing is ever written to the Tactile cloud. `kind` and the building\nmapping are local. Rows that vanished upstream are marked stale, never deleted while a\nplanned or running mission uses them."
+        "description": "A pull only: nothing is ever written to the Tactile cloud (`GET /items/Destination` with\neach robot's token; fake robots serve the same listing). `kind` and the building mapping are\nlocal. A destination that vanished upstream is deleted only when nothing refers to it; one\nstill used by a building, a robot (return/charging point) or any mission is kept and marked\n`stale` (missing), so planning and dispatch refuse it."
+      },
+      "DestinationSyncStatus": {
+        "type": "string",
+        "enum": [
+          "succeeded",
+          "partial",
+          "failed"
+        ],
+        "title": "DestinationSyncStatus"
       },
       "EnergyOverviewOut": {
         "properties": {
