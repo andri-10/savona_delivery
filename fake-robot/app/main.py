@@ -242,12 +242,15 @@ def _add_debug_routes(
     async def reset() -> dict[str, bool]:
         robot.reset()
         offline.until = 0.0
+        ros.replay_tap = False
         await ros.set_mode("up")  # the record of refused ops is kept
         return {"reset": True}
 
     @app.post("/debug/rosbridge")
-    async def rosbridge_mode(mode: RosbridgeMode) -> dict[str, Any]:
-        """up | silent (stale topics, sockets open) | down (sockets closed, refused)."""
+    async def rosbridge_mode(mode: RosbridgeMode, replay_tap: bool = False) -> dict[str, Any]:
+        """up | silent (stale topics, sockets open) | down (sockets closed, refused);
+        `replay_tap`: each new input subscription first gets one old tap (latched topic)."""
+        ros.replay_tap = replay_tap
         await ros.set_mode(mode)
         return ros.debug_state()
 

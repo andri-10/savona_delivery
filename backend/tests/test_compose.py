@@ -15,7 +15,18 @@ def _load(name: str) -> dict[str, Any]:
 def test_the_default_compose_pins_backend_and_worker_to_fake_robots() -> None:
     services = _load("docker-compose.yml")["services"]
     for name in ("backend", "worker"):
-        assert services[name]["environment"]["ROBOT_MODE"] == "fake", name
+        env = services[name]["environment"]
+        assert env["ROBOT_MODE"] == "fake", name
+        assert env["FAKE_ROBOT_HOSTS"] == "fake-robot-1,fake-robot-2,fake-robot-3", name
+
+
+def test_nothing_loads_the_real_override_by_itself() -> None:
+    """COMPOSE_FILE in .env, or a docker-compose.override.yml (loaded automatically), would
+    bring real robots into a plain `docker compose up`."""
+    for name in (".env.example", "README.md", "AGENTS.md"):
+        assert "COMPOSE_FILE" not in (REPO_DIR / name).read_text(encoding="utf-8"), name
+    assert not (REPO_DIR / "docker-compose.override.yml").exists()
+    assert not (REPO_DIR / "compose.override.yaml").exists()
 
 
 def test_only_the_real_override_takes_robot_mode_from_env() -> None:

@@ -117,6 +117,7 @@ async def test_it_only_subscribes_and_reads_the_three_topics(
     lk, clock = link
     topics = {f"/{NS}/battery_state", f"/{NS}/odom", f"/{NS}/input_at_waypoint/input"}
     await eventually(lambda: bridge.subscribed() == topics)
+    clock.t += timedelta(seconds=6)  # past the tap grace after connecting
 
     await bridge.publish("battery_state", {"percentage": 0.42, "power_supply_status": 1})
     await bridge.publish("odom", {"twist": {"twist": {"linear": {"x": 0.6, "y": 0.8}}}})
@@ -170,6 +171,7 @@ async def test_malformed_messages_are_ignored(
 ) -> None:
     lk, clock = link
     await eventually(lambda: len(bridge.subscribed()) == 3)
+    clock.t += timedelta(seconds=6)
     await bridge.publish("battery_state", {"percentage": float("nan"), "power_supply_status": 9})
     await bridge.publish("odom", {"twist": "nonsense"})
     await bridge.publish("battery_state", {"percentage": 1.7, "power_supply_status": 0})
@@ -178,6 +180,33 @@ async def test_malformed_messages_are_ignored(
 
     reading = lk.reading(clock.now())
     assert (reading.charging, reading.battery_pct, reading.speed_mps) == (None, None, None)
+
+
+async def test_a_tap_replayed_right_after_a_reconnect_is_ignored_b8(
+    bridge: FakeRosbridge, link: tuple[RosbridgeLink, Clock]
+) -> None:
+    """A latched publisher would hand every new subscription the last (old) tap."""
+    lk, clock = link
+    await eventually(lambda: len(bridge.subscribed()) == 3)
+    await bridge.publish("input_at_waypoint/input", {})  # replayed on subscribe
+    await bridge.publish("battery_state", {"percentage": 0.5, "power_supply_status": 2})
+    await eventually(lambda: lk.reading(clock.now()).charging is False)
+    assert lk.reading(clock.now()).taps == ()
+
+    port = bridge.port
+    await bridge.stop()
+    await eventually(lambda: not lk.reading(clock.now()).connected)
+    clock.t += timedelta(seconds=60)
+    await bridge.start(port)
+    await eventually(lambda: len(bridge.subscribed()) == 3, within_s=15)
+    await bridge.publish("input_at_waypoint/input", {})  # replayed again after the reconnect
+    await bridge.publish("battery_state", {"percentage": 0.6, "power_supply_status": 2})
+    await eventually(lambda: lk.reading(clock.now()).battery_pct == 60.0)  # in order: handled
+    assert lk.reading(clock.now()).taps == ()
+    clock.t += timedelta(seconds=6)
+    await bridge.publish("input_at_waypoint/input", {})  # a real tap later
+    await eventually(lambda: lk.reading(clock.now()).taps != ())
+    assert lk.reading(clock.now()).taps == (clock.now(),)
 
 
 # ---------- never anything but a subscription ----------
@@ -317,3 +346,20 @@ def test_the_hub_keeps_one_link_per_robot_and_replaces_it_when_the_address_chang
 
     assert started == ["ws://fake-robot-1:18080", "ws://fake-robot-2:18080"]
     assert stopped == ["ws://fake-robot-1:18080", "ws://fake-robot-2:18080"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "setting", "expected"),
+    [("fake", None, True), ("lan", None, False), ("lan", True, True), ("fake", False, False)],
+)
+def test_taps_confirm_stops_on_fake_robots_only_until_b8(
+    mode: str, setting: bool | None, expected: bool
+) -> None:
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        robot_mode=mode,
+        rosbridge_tap_confirms_stop=setting,
+        jwt_secret=SecretStr("x" * 40),
+        fernet_key=SecretStr("ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="),
+    )
+    assert settings.rosbridge_taps_confirm is expected

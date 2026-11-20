@@ -15,16 +15,17 @@ Reading the manual's status (docs/context/03-robots.md §4):
 - finished: our route, index at the last destination, not occupied, not waiting, not aborted;
 - `last_mission_aborted`: stopped (on the robot, or by our `stop_mission`).
 
-rosbridge (`ros`, optional, LAN/fake robots with ROSBRIDGE_ENABLED) only *adds* evidence: the
-customer's tap on `input_at_waypoint/input` confirms a stop the countdown heuristic would have
-timed out, and a fresh `battery_state` tells charging from not charging. Without it (`ros` None,
-or its topics silent/stale) every decision is exactly the polling one.
+rosbridge (`ros`, optional, LAN/fake robots with ROSBRIDGE_ENABLED) only *adds* evidence: a
+fresh `battery_state` tells charging from not charging, and (only with
+ROSBRIDGE_TAP_CONFIRMS_STOP, on by default for fake robots only, B8) the customer's tap on
+`input_at_waypoint/input` confirms a stop the countdown heuristic would have timed out. Without
+it (`ros` None, or its topics silent/stale) every decision is exactly the polling one.
 """
 
 import math
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from app.adapters.robots.base import RobotStatus
 from app.modules.fleet.schemas import (
@@ -39,9 +40,6 @@ ACTIVE = (MissionState.DISPATCHING, MissionState.DISPATCHED, MissionState.IN_PRO
 # B8: left with more than this still on the countdown → someone tapped. Generous, because the
 # countdown is rounded and readings are timestamped on our side, not the robot's.
 LEFT_EARLY_S = 3.0
-# A tap counts for a stop only if it came this long after the robot left the previous stop
-# (or after the dispatch claim): a late message from the previous stop is never reused.
-TAP_GUARD_S = 2.0
 
 
 @dataclass(frozen=True)
@@ -50,7 +48,6 @@ class StopView:
     is_return: bool
     arrived: bool
     left: bool
-    left_at: datetime | None = None  # when we recorded it as left (tap windows, rosbridge)
 
 
 @dataclass(frozen=True)
@@ -94,10 +91,12 @@ class RosView:
     """What rosbridge adds to a reading (subscribe-only, `adapters/robots/tactile_rosbridge.py`).
 
     `charging`: from a *fresh* `battery_state` (power_supply_status), None when unknown or stale.
-    `taps`: when `input_at_waypoint/input` messages arrived (our clock), most recent last."""
+    `taps`: when `input_at_waypoint/input` messages arrived (our clock), most recent last.
+    `asked_at`: when this reading's `/status` was requested (taps after it are not counted)."""
 
     charging: bool | None = None
     taps: tuple[datetime, ...] = ()
+    asked_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -111,6 +110,9 @@ class Rules:
     charger_radius_m: float = 0.5
     robot_time_scale: float = 1
     return_radius_m: float = 1.0
+    # B8: a rosbridge tap may confirm a stop (ROSBRIDGE_TAP_CONFIRMS_STOP; fake robots only by
+    # default until the field test shows the topic fires on the customer's tap only).
+    ros_taps_confirm: bool = False
 
 
 # ---------- facts ----------
@@ -340,43 +342,48 @@ def _passed_stops(
         outcome = classify_stop_outcome(prev, stop, gap_robot_s, rules)
         # Several stops passed in one reading: a tap cannot be told apart between them.
         alone = len(passed) == 1
-        if outcome is StopOutcome.TIMED_OUT and alone and _tapped(mission, stop, ros, at):
+        if (
+            outcome is StopOutcome.TIMED_OUT
+            and alone
+            and rules.ros_taps_confirm
+            and _tapped(prev, stop, ros, at)
+        ):
             outcome = StopOutcome.CONFIRMED
         out.facts.append(Left(stop.seq, outcome))
 
 
-def _tapped(mission: MissionView, stop: StopView, ros: RosView, at: datetime) -> bool:
+def _tapped(prev: RobotView, stop: StopView, ros: RosView, at: datetime) -> bool:
     """B8: a rosbridge `input_at_waypoint/input` message (the customer tapped "go") arrived
-    while the robot was on its way to or waiting at this stop: after it left the previous stop
-    (or after the dispatch claim, for the first stop), up to this reading."""
-    if not ros.taps:
+    while the robot went from *waiting at this stop* (seen in the previous reading) to past it:
+    after the previous request started, up to this reading's request. A stop we never saw the
+    robot wait at is never upgraded, so a tap at another stop or on the way cannot count."""
+    if not ros.taps or not _seen_waiting_at(prev, stop) or prev.last_seen_at is None:
         return False
-    earlier = [s.left_at for s in mission.stops if s.seq < stop.seq and s.left_at is not None]
-    start = max(earlier, default=mission.claimed_at)
-    if start is None:
-        return False
-    since = start + timedelta(seconds=TAP_GUARD_S)
-    return any(since < t <= at for t in ros.taps)
+    until = ros.asked_at or at
+    return any(prev.last_seen_at < t <= until for t in ros.taps)
+
+
+def _seen_waiting_at(prev: RobotView, stop: StopView) -> bool:
+    return (
+        stop.arrived
+        and prev.last_index == stop.seq - 1
+        and prev.last_wait_s is not None
+        and prev.last_wait_s > 0
+    )
 
 
 def classify_stop_outcome(
     prev: RobotView, stop: StopView, gap_robot_s: float, rules: Rules
 ) -> StopOutcome:
     """TODO(B8): polling heuristic, failing safe (a parcel is never wrongly DELIVERED; a wrong
-    TIMED_OUT only brings it back as FAILED). With rosbridge, a tap seen on
-    `input_at_waypoint/input` also confirms the stop (`_tapped`); its meaning on the real robot
-    is still to be checked (B8):
+    TIMED_OUT only brings it back as FAILED). With rosbridge and ROSBRIDGE_TAP_CONFIRMS_STOP, a
+    tap seen on `input_at_waypoint/input` also confirms the stop (`_tapped`); its meaning on the
+    real robot is still to be checked (B8):
     - we saw the robot waiting at this stop in the previous reading: CONFIRMED if the countdown
       still had more than LEFT_EARLY_S left when it moved on (robot time elapsed since then
       subtracted, measured from the previous request's start so it is never underestimated);
     - anything else (never seen waiting, a gap, a restart): TIMED_OUT."""
-    seen_waiting_here = (
-        stop.arrived
-        and prev.last_index == stop.seq - 1
-        and prev.last_wait_s is not None
-        and prev.last_wait_s > 0
-    )
-    if seen_waiting_here:
+    if _seen_waiting_at(prev, stop):
         assert prev.last_wait_s is not None
         left_with = prev.last_wait_s - gap_robot_s
         return StopOutcome.CONFIRMED if left_with > LEFT_EARLY_S else StopOutcome.TIMED_OUT

@@ -18,7 +18,8 @@ What it does, all through the public API, Mailpit and the fake robots' /debug en
     the fake keypad (a wrong code first: the door stays shut)
  6. parcels end DELIVERED; the B3 parcel FAILED, went back AT_DEPOT, was re-planned and
     delivered on the second attempt
- 7. robots return; a low battery on an idle robot makes planning record a charging decision
+ 7. robots return (and no fake robot ever received a rosbridge op other than a subscription);
+    a low battery on an idle robot makes planning record a charging decision
 
 The robots move only through the backend (`execute_mission` after validation). This script never
 calls a robot's mission API; it refuses to run unless the API reports ROBOT_MODE=fake and every
@@ -535,7 +536,17 @@ class Scenario:
             return not busy and all(r["state"] == "IDLE" for r in mine)
 
         await self.until("robots back at the depot, IDLE, no open mission", back, 180)
-        self.ok("robots returned to the depot (IDLE, every mission closed)")
+        # rosbridge is subscribe-only: the fake robots record any other op they receive.
+        subscribed = 0
+        for name in self.fakes:
+            ros = (await self.fake(name, "GET", "/debug/state")).get("rosbridge") or {}
+            if ros.get("forbidden_total", 0):
+                raise ScenarioFailed(f"{name}: something was sent on rosbridge: {ros['forbidden']}")
+            subscribed += bool(ros.get("subscriptions"))
+        self.ok(
+            "robots returned to the depot (IDLE, every mission closed); rosbridge: "
+            f"{subscribed}/{len(self.fakes)} robots subscribed, nothing ever sent but subscriptions"
+        )
 
     async def kpis(self, admin: Account) -> None:
         k = (await self.api("GET", "/admin/planning/kpis", admin)).json()

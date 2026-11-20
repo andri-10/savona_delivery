@@ -99,6 +99,7 @@ def rules_from(settings: Settings) -> Rules:
         charger_radius_m=settings.telemetry_charger_radius_m,
         robot_time_scale=settings.robot_time_scale,
         return_radius_m=settings.telemetry_return_radius_m,
+        ros_taps_confirm=settings.rosbridge_taps_confirm,
     )
 
 
@@ -211,7 +212,9 @@ class Telemetry:
             stops = await repo.stops_of(session, mission.id) if mission else []
             prev = await self._robot_view(session, robot)
             view = await self._mission_view(session, mission, stops) if mission else None
-            ros_view = RosView(charging=ros.charging, taps=ros.taps) if ros else None
+            ros_view = (
+                RosView(charging=ros.charging, taps=ros.taps, asked_at=started) if ros else None
+            )
             result = interpret(prev, status, at, view, self.rules, ros_view)
             await self._apply_facts(session, robot, mission, stops, result, at)
             speed = ros.speed_mps if ros else None
@@ -266,7 +269,6 @@ class Telemetry:
                     is_return=s.is_return,
                     arrived=s.arrived_at is not None,
                     left=s.left_at is not None,
-                    left_at=s.left_at,
                 )
                 for s in stops
             ),

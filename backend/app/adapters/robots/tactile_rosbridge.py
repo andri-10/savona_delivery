@@ -144,6 +144,7 @@ class RosbridgeLink:
         *,
         now: Callable[[], datetime],
         stale_s: float,
+        tap_grace_s: float = 5.0,
         ros_factory: Callable[[str], Any] | None = None,
     ) -> None:
         self.name = name
@@ -151,6 +152,8 @@ class RosbridgeLink:
         self._namespace = namespace.strip("/")
         self._now = now
         self._stale = timedelta(seconds=stale_s)
+        self._tap_grace = timedelta(seconds=tap_grace_s)
+        self._ready_at: datetime | None = None  # last (re)connect
         self._ros_factory = ros_factory
         self._lock = threading.Lock()
         self._battery: tuple[datetime, bool | None, float | None] | None = None
@@ -169,7 +172,9 @@ class RosbridgeLink:
         if self._ros_factory is not None:
             self._ros = self._ros_factory(self._url)
         else:
-            self._ros = _read_only_ros_class()(host=self._url)
+            # Twisted, whatever ROSLIBPY_TRANSPORT says: stop() and the reactor thread need it.
+            self._ros = _read_only_ros_class()(host=self._url, transport="twisted")
+        self._ros.factory.on("ready", self._on_ready)
         handlers: dict[str, Callable[[dict[str, Any]], None]] = {
             "battery_state": self.on_battery,
             "odom": self.on_odom,
@@ -203,6 +208,11 @@ class RosbridgeLink:
 
     # ---------- message handlers (reactor thread) ----------
 
+    def _on_ready(self, proto: Any) -> Any:
+        with self._lock:
+            self._ready_at = self._now()
+        return proto
+
     def on_battery(self, msg: dict[str, Any]) -> None:
         status = msg.get("power_supply_status")
         charging = (
@@ -223,8 +233,14 @@ class RosbridgeLink:
             self._odom = (self._now(), math.hypot(float(x), float(y)))  # type: ignore[arg-type]
 
     def on_input(self, _msg: dict[str, Any]) -> None:
+        """A tap. Ignored right after a (re)connect: a latched (transient_local) publisher
+        would replay the last tap of an earlier stop to every new subscription (B8)."""
+        now = self._now()
         with self._lock:
-            self._taps.append(self._now())
+            if self._ready_at is not None and now - self._ready_at < self._tap_grace:
+                logger.info("rosbridge %s: tap right after connecting ignored", self.name)
+                return
+            self._taps.append(now)
 
     # ---------- reading (telemetry task) ----------
 
@@ -339,6 +355,7 @@ class RosbridgeHub:
                 robot.namespace or "",
                 now=self._now,
                 stale_s=self._settings.rosbridge_stale_seconds,
+                tap_grace_s=self._settings.rosbridge_tap_grace_seconds,
             )
             try:
                 link.start()

@@ -457,54 +457,69 @@ def test_a_mission_we_did_not_send_keeps_the_robot_busy() -> None:
 # ---------- rosbridge evidence (P5): only ever adds to polling ----------
 
 
-def left_at(m: MissionView, seq: int, seconds_ago: float) -> MissionView:
-    stops = tuple(
-        replace(s, left=True, arrived=True, left_at=ago(seconds_ago)) if s.seq == seq else s
-        for s in m.stops
-    )
-    return replace(m, stops=stops)
+TAPS_ON = replace(RULES, ros_taps_confirm=True)
 
 
 @pytest.mark.parametrize(
     ("taps_s_ago", "outcome"),
     [
         pytest.param((), StopOutcome.TIMED_OUT, id="no tap: the heuristic decides"),
-        pytest.param((30,), StopOutcome.CONFIRMED, id="tapped while waiting"),
-        pytest.param((58,), StopOutcome.CONFIRMED, id="tapped right after the claim + guard"),
-        pytest.param((59.5,), StopOutcome.TIMED_OUT, id="within the guard after the claim"),
-        pytest.param((61,), StopOutcome.TIMED_OUT, id="tap before this mission was claimed"),
-        pytest.param((-1,), StopOutcome.TIMED_OUT, id="tap after this reading"),
+        pytest.param((30,), StopOutcome.CONFIRMED, id="tapped after we saw it waiting"),
+        pytest.param((59,), StopOutcome.CONFIRMED, id="right after the previous request"),
+        pytest.param((60,), StopOutcome.TIMED_OUT, id="not after the previous request"),
+        pytest.param((90,), StopOutcome.TIMED_OUT, id="before we saw it waiting"),
+        pytest.param((-1,), StopOutcome.TIMED_OUT, id="after this reading"),
     ],
 )
 def test_a_rosbridge_tap_confirms_a_stop_the_countdown_timed_out_b8(
     taps_s_ago: tuple[float, ...], outcome: StopOutcome
 ) -> None:
-    """Never seen waiting long enough (e.g. a 60 s gap): polling says TIMED_OUT; the customer's
-    tap on input_at_waypoint/input says collected."""
+    """Seen waiting with 30 s left, next reading 60 s later: polling says TIMED_OUT; the
+    customer's tap on input_at_waypoint/input in between says collected."""
     prev = robot(last_seen_at=ago(60), last_index=0, last_wait_s=30.0)
     ros = RosView(taps=tuple(ago(s) for s in taps_s_ago))
-    m = mission(arrived=(1,), claimed_s_ago=61)
+    m = mission(arrived=(1,))
 
-    facts = run(prev, status(ROUTE, current_destination_index=1), m, ros=ros)[1]
+    facts = run(prev, status(ROUTE, current_destination_index=1), m, TAPS_ON, ros=ros)[1]
 
     assert facts == [Left(1, outcome)]
 
 
-def test_a_tap_from_the_previous_stop_never_confirms_the_next_one() -> None:
-    m = left_at(mission(arrived=(1, 2), claimed_s_ago=600), 1, seconds_ago=120)
-    prev = robot(last_seen_at=ago(60), last_index=1, last_wait_s=30.0)
-    curr = status(ROUTE, current_destination_index=2)
+def test_taps_count_only_up_to_this_readings_request() -> None:
+    prev = robot(last_seen_at=ago(60), last_index=0, last_wait_s=30.0)
+    ros = RosView(taps=(ago(2),), asked_at=ago(5))  # the answer came 5 s after asking
+    facts = run(
+        prev, status(ROUTE, current_destination_index=1), mission(arrived=(1,)), TAPS_ON, ros=ros
+    )[1]
+    assert facts == [Left(1, StopOutcome.TIMED_OUT)]
 
-    late_from_stop_1 = RosView(taps=(ago(119),))  # within the guard after leaving stop 1
-    assert run(prev, curr, m, ros=late_from_stop_1)[1] == [Left(2, StopOutcome.TIMED_OUT)]
-    at_stop_2 = RosView(taps=(ago(125), ago(40)))
-    assert run(prev, curr, m, ros=at_stop_2)[1] == [Left(2, StopOutcome.CONFIRMED)]
+
+def test_taps_never_count_without_rosbridge_tap_confirms_stop_b8() -> None:
+    prev = robot(last_seen_at=ago(60), last_index=0, last_wait_s=30.0)
+    ros = RosView(taps=(ago(30),))
+    facts = run(prev, status(ROUTE, current_destination_index=1), mission(arrived=(1,)), ros=ros)[1]
+    assert facts == [Left(1, StopOutcome.TIMED_OUT)]  # RULES: off (real robots by default)
+
+
+def test_a_tap_at_another_stop_never_confirms_this_one() -> None:
+    # Last seen waiting at stop 1; now past stop 2 as well: never upgraded (two stops passed).
+    prev = robot(last_seen_at=ago(60), last_index=0, last_wait_s=30.0)
+    ros = RosView(taps=(ago(20),))
+    facts = run(
+        prev, status(ROUTE, current_destination_index=2), mission(arrived=(1,)), TAPS_ON, ros=ros
+    )[1]
+    assert facts == [Left(1, StopOutcome.TIMED_OUT), Arrived(2), Left(2, StopOutcome.TIMED_OUT)]
+    # Last seen driving to stop 2 (never waiting there): a tap does not confirm stop 2.
+    m = mission(arrived=(1, 2), left=(1,))
+    driving = robot(last_seen_at=ago(60), last_index=1, last_wait_s=0)
+    facts = run(driving, status(ROUTE, current_destination_index=2), m, TAPS_ON, ros=ros)[1]
+    assert facts == [Left(2, StopOutcome.TIMED_OUT)]
 
 
 def test_with_several_stops_passed_in_one_reading_taps_are_not_used() -> None:
     prev = robot(last_seen_at=ago(300), last_index=0, last_wait_s=0)
     ros = RosView(taps=(ago(200), ago(100)))
-    facts = run(prev, status(ROUTE, current_destination_index=2), mission(), ros=ros)[1]
+    facts = run(prev, status(ROUTE, current_destination_index=2), mission(), TAPS_ON, ros=ros)[1]
     assert facts == [
         Arrived(1),
         Left(1, StopOutcome.TIMED_OUT),

@@ -135,6 +135,9 @@ def validate_mission(
             # TODO(B3): unknown whether a parking mission to the charger docks a real robot.
             problems.append(Problem("charge_not_confirmed", "Charging real robots needs B3"))
         _check_parking(robot, plan, problems)
+        home_trip = plan.stops[-1].destination.name != robot.charging_destination
+        if home_trip and status is not None:
+            _check_battery(robot, status, plan, limits, problems)  # charging needs none
     else:
         _check_delivery(robot, plan, limits, problems)
         if status is not None:

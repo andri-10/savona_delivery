@@ -735,13 +735,18 @@ async def _send_to_charge(
             ):
                 problems.append(f"{rs.robot.name} (charge): stale_robot_busy")
                 continue
-            mission = await fleet_service.plan_mission(
-                session,
-                robot,
-                MissionType.parking,
-                [fleet_service.PlannedStop(c.id, None, [])],
-                planning_run_id=run_id,
-            )
+            try:
+                async with session.begin_nested():
+                    mission = await fleet_service.plan_mission(
+                        session,
+                        robot,
+                        MissionType.parking,
+                        [fleet_service.PlannedStop(c.id, None, [])],
+                        planning_run_id=run_id,
+                    )
+            except IntegrityError:  # another open mission appeared (unique index)
+                problems.append(f"{rs.robot.name} (charge): stale_robot_busy")
+                continue
             created.append(mission.id)
     return created, problems
 
@@ -832,13 +837,18 @@ async def _send_home(
             ):
                 problems.append(f"{rs.robot.name} (home): stale_robot_busy")
                 continue
-            mission = await fleet_service.plan_mission(
-                session,
-                robot,
-                MissionType.parking,
-                [fleet_service.PlannedStop(home.id, None, [])],
-                planning_run_id=run_id,
-            )
+            try:
+                async with session.begin_nested():
+                    mission = await fleet_service.plan_mission(
+                        session,
+                        robot,
+                        MissionType.parking,
+                        [fleet_service.PlannedStop(home.id, None, [])],
+                        planning_run_id=run_id,
+                    )
+            except IntegrityError:  # another open mission appeared (unique index)
+                problems.append(f"{rs.robot.name} (home): stale_robot_busy")
+                continue
             created.append(mission.id)
             logger.info("Planning run %s sends %s home from its charger", run_id, robot.name)
     return created, problems

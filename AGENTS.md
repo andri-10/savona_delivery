@@ -48,6 +48,7 @@ docker-compose.yml
 | Frontend on mock data | `cd frontend && pnpm dev:mock` (MSW serves every endpoint from `src/test/mocks/`, no backend needed) |
 | Frontend checks | `cd frontend && pnpm lint && pnpm typecheck && pnpm test --run` |
 | Whole stack | `docker compose up --build` (web http://localhost:8080, API :8000, Mailpit :8025, fake robots :18081–18083) |
+| Real robots (only when a human asked for this exact action) | `docker compose -f docker-compose.yml -f docker-compose.real.yml up -d --build db mailpit backend worker frontend` (needs `ROBOT_MODE` lan or cloud in `.env` and `backend/config/robots.yaml`; README "Real robots"). Plain `docker compose` is pinned to `ROBOT_MODE=fake`. |
 
 Keep this table true. If you add or change a command, update it here.
 

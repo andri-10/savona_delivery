@@ -11,7 +11,9 @@ in `forbidden` (see `/debug/state`) so tests can prove the backend never sends o
 survives `/debug/reset`.
 
 Debug modes (`/debug/rosbridge?mode=`): `up`; `silent` (connections stay open, nothing is
-published: a stale topic); `down` (every connection closed, new ones refused).
+published: a stale topic); `down` (every connection closed, new ones refused). With
+`replay_tap=true` every new subscription to the input topic first gets one old tap, like a
+latched (transient_local) publisher would replay (B8: the backend must ignore it).
 """
 
 import asyncio
@@ -42,6 +44,7 @@ TICK_S = 0.05
 class _Client:
     ws: WebSocket
     topics: set[str] = field(default_factory=set)
+    pending_replay: bool = False
 
 
 @dataclass
@@ -49,6 +52,7 @@ class RosbridgeSim:
     robot: FakeRobot
     settings: Settings
     mode: Mode = "up"
+    replay_tap: bool = False
     clients: set[_Client] = field(default_factory=set)
     forbidden: list[dict[str, Any]] = field(default_factory=list)
     forbidden_total: int = 0
@@ -98,6 +102,8 @@ class RosbridgeSim:
         if op == "subscribe" and isinstance(topic, str):
             client.topics.add(topic)
             self.subscribe_total += 1
+            if self.replay_tap and topic == self.topic("input_at_waypoint/input"):
+                client.pending_replay = True
         elif op == "unsubscribe" and isinstance(topic, str):
             client.topics.discard(topic)
         else:
@@ -133,6 +139,10 @@ class RosbridgeSim:
         if self.mode == "silent":
             self._taps_seen = self.robot.taps_total
             return
+        for client in list(self.clients):
+            if client.pending_replay:
+                client.pending_replay = False
+                await self._send(client, "input_at_waypoint/input", {})
         while self._taps_seen < self.robot.taps_total:
             self._taps_seen += 1
             await self.publish("input_at_waypoint/input", {})
@@ -147,13 +157,19 @@ class RosbridgeSim:
         topic = self.topic(relative)
         payload = json.dumps({"op": "publish", "topic": topic, "msg": msg})
         for client in list(self.clients):
-            if topic not in client.topics:
-                continue
-            try:
-                await client.ws.send_text(payload)
-                self.published[relative] = self.published.get(relative, 0) + 1
-            except Exception:
-                self.clients.discard(client)
+            if topic in client.topics:
+                await self._send(client, relative, msg, payload)
+
+    async def _send(
+        self, client: _Client, relative: str, msg: dict[str, Any], payload: str | None = None
+    ) -> None:
+        if payload is None:
+            payload = json.dumps({"op": "publish", "topic": self.topic(relative), "msg": msg})
+        try:
+            await client.ws.send_text(payload)
+            self.published[relative] = self.published.get(relative, 0) + 1
+        except Exception:
+            self.clients.discard(client)
 
     def battery_msg(self) -> dict[str, Any]:
         r = self.robot
@@ -201,6 +217,7 @@ class RosbridgeSim:
     def debug_state(self) -> dict[str, Any]:
         return {
             "mode": self.mode,
+            "replay_tap": self.replay_tap,
             "namespace": self.namespace,
             "clients": len(self.clients),
             "subscriptions": sorted({t for c in self.clients for t in c.topics}),

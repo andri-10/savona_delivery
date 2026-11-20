@@ -9,6 +9,7 @@ deterministic. Never a real robot: fake mode refuses hosts outside FAKE_ROBOT_HO
 import os
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -417,6 +418,7 @@ async def _with_rosbridge(scene: Scene, db_session: AsyncSession) -> Any:
     )
     hub = RosbridgeHub(settings, now=scene.clock.now)
     scene.telemetry.ros = hub
+    scene.telemetry.rules = replace(RULES, ros_taps_confirm=settings.rosbridge_taps_confirm)
     await scene.poll()  # starts the link
     for _ in range(100):
         if len((await scene.state())["rosbridge"]["subscriptions"]) == 3:
@@ -443,6 +445,7 @@ async def test_a_tap_on_rosbridge_delivers_when_polling_saw_too_little(
         await scene.dispatch(mission_id)
         await scene.tick(2)
         await scene.tick(50)  # waiting at B1
+        scene.clock.advance(timedelta(seconds=6))  # the customer comes (past the tap grace)
         assert (await scene.fake("/debug/tap"))["tapped"] is True
         await scene.step(1)  # the robot leaves at once
         await asyncio.sleep(0.5)  # the input message arrives on rosbridge
@@ -461,6 +464,47 @@ async def test_a_tap_on_rosbridge_delivers_when_polling_saw_too_little(
         assert stops == [StopOutcome.CONFIRMED]
         assert await scene.parcel(parcel) is ParcelState.DELIVERED
         assert (await scene.state())["rosbridge"]["forbidden_total"] == forbidden_before
+    finally:
+        hub.close()
+
+
+async def test_a_tap_replayed_on_reconnect_never_delivers_b8(
+    scene: Scene, client: AsyncClient, db_session: AsyncSession
+) -> None:
+    import asyncio
+
+    hub = await _with_rosbridge(scene, db_session)
+    try:
+        parcel = await _parcel_for_b1(client, db_session)
+        mission_id = await scene.plan(parcel)
+        await scene.dispatch(mission_id)
+        await scene.tick(2)
+        await scene.tick(50)  # waiting at B1; nobody will come
+        scene.clock.advance(timedelta(seconds=1))
+        # The socket drops and comes back; the latched topic replays an old tap.
+        await scene.fake("/debug/rosbridge", mode="down", replay_tap=True)
+        for _ in range(50):
+            if (await scene.state())["rosbridge"]["clients"] == 0:
+                break
+            await asyncio.sleep(0.1)
+        await scene.fake("/debug/rosbridge", mode="up", replay_tap=True)
+        for _ in range(150):
+            if (await scene.state())["rosbridge"]["published"].get(
+                "input_at_waypoint/input", 0
+            ) and len((await scene.state())["rosbridge"]["subscriptions"]) == 3:
+                break
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(0.3)
+        await scene.tick(60)  # the countdown runs out, the robot leaves
+        await scene.tick(60)  # back at the depot
+
+        outcome = await db_session.scalar(
+            select(MissionStop.outcome).where(
+                MissionStop.mission_id == mission_id, MissionStop.seq == 1
+            )
+        )
+        assert outcome is StopOutcome.TIMED_OUT
+        assert await scene.parcel(parcel) is not ParcelState.DELIVERED
     finally:
         hub.close()
 

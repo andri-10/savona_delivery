@@ -526,6 +526,9 @@ async def test_a_mission_refused_before_sending_does_not_hold_the_robot(
 async def test_a_tap_seen_on_rosbridge_delivers_where_polling_alone_times_out_b8(
     run: Run, dispatcher: Dispatcher
 ) -> None:
+    from dataclasses import replace
+
+    run.telemetry.rules = replace(RULES, ros_taps_confirm=True)  # fake robots' default
     await run.read(wait_remaining_time=60.0)
     await run.read(wait_remaining_time=1.5)
     tapped_at = run.clock.now() + timedelta(seconds=1)

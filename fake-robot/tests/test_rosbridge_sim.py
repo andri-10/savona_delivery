@@ -132,3 +132,12 @@ def test_charging_at_the_charger_is_reported(client: TestClient) -> None:
         battery = next_on(ws, "/tr3_9/battery_state")
 
     assert battery["power_supply_status"] == 1  # CHARGING
+
+
+def test_replay_mode_hands_each_new_subscription_an_old_tap(client: TestClient) -> None:
+    client.post("/debug/rosbridge", params={"mode": "up", "replay_tap": True})
+    with client.websocket_connect("/") as ws:
+        subscribe(ws, "input_at_waypoint/input")
+        assert next_on(ws, "/tr3_9/input_at_waypoint/input") == {}
+    client.post("/debug/reset")
+    assert rosbridge_state(client)["replay_tap"] is False
