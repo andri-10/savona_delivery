@@ -10,6 +10,9 @@ x-backend: &backend
     - path: .env
       required: false
   environment:
+    # Pinned: this file only ever drives the fake robots, whatever .env says. Real robots need
+    # the override file on purpose: docker compose -f docker-compose.yml -f docker-compose.real.yml
+    ROBOT_MODE: fake
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-savona}:${POSTGRES_PASSWORD:-savona}@db:5432/${POSTGRES_DB:-savona}
     SMTP_HOST: mailpit
     SMTP_PORT: "1025"
