@@ -89,6 +89,7 @@ class FakeGateway:
         self.status = status
         self.execute_error = execute
         self.sent: list[tuple[str, list[str], str, str | None]] = []
+        self.charged: list[str] = []  # go_charge calls (also in `sent`)
         self.status_reads = 0
 
     async def get_status(self, robot: RobotRef) -> RobotStatus:
@@ -105,6 +106,13 @@ class FakeGateway:
         access_code: str | None = None,
     ) -> None:
         self.sent.append((robot.name, [d.name for d in destinations], mission_type, access_code))
+        if self.execute_error is not None:
+            raise self.execute_error
+
+    async def go_charge(self, robot: RobotRef) -> None:
+        assert robot.charging_destination is not None
+        self.charged.append(robot.name)
+        self.sent.append((robot.name, [robot.charging_destination.name], "parking", None))
         if self.execute_error is not None:
             raise self.execute_error
 
@@ -778,4 +786,67 @@ async def test_parcels_not_yet_at_the_depot_are_never_sent(
     result = await dispatch_mission(worker_sessions, gw, mission_id, LIMITS)
 
     assert "parcel_not_at_depot" in {p.code for p in result.problems}
+    assert gw.sent == []
+
+
+async def test_a_charge_mission_goes_through_go_charge_once(
+    db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    robot = await make_robot(db_session)
+    robot_id, robot_name = robot.id, robot.name
+    assert robot.charging_destination_id is not None
+    mission = await fleet_service.plan_mission(
+        db_session,
+        robot,
+        MissionType.parking,
+        [PlannedStop(robot.charging_destination_id, None, [])],
+    )
+    await db_session.commit()
+    gw = FakeGateway()
+
+    result = await dispatch_mission(worker_sessions, gw, mission.id, LIMITS)
+    again = await dispatch_mission(worker_sessions, gw, mission.id, LIMITS)
+
+    assert (result.outcome, again.outcome) == ("dispatched", "skipped")
+    assert gw.charged == [robot_name] and len(gw.sent) == 1
+    db_session.expire_all()
+    stored = await db_session.get(Robot, robot_id)
+    assert stored is not None and stored.state is RobotState.GOING_TO_CHARGE
+
+
+async def test_a_trip_home_is_a_plain_parking_mission_and_the_robot_is_returning(
+    db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    robot = await make_robot(db_session)
+    robot_id = robot.id
+    assert robot.return_destination_id is not None
+    mission = await fleet_service.plan_mission(
+        db_session, robot, MissionType.parking, [PlannedStop(robot.return_destination_id, None, [])]
+    )
+    await db_session.commit()
+    gw = FakeGateway()
+
+    result = await dispatch_mission(worker_sessions, gw, mission.id, LIMITS)
+
+    assert result.outcome == "dispatched"
+    assert gw.charged == [] and [s[2] for s in gw.sent] == ["parking"]
+    db_session.expire_all()
+    stored = await db_session.get(Robot, robot_id)
+    assert stored is not None and stored.state is RobotState.RETURNING
+
+
+async def test_parking_anywhere_else_is_refused_and_never_sent(
+    client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
+) -> None:
+    robot = await make_robot(db_session)
+    elsewhere = await make_destination(db_session)
+    mission = await fleet_service.plan_mission(
+        db_session, robot, MissionType.parking, [PlannedStop(elsewhere.id, None, [])]
+    )
+    await db_session.commit()
+    gw = FakeGateway()
+
+    result = await dispatch_mission(worker_sessions, gw, mission.id, LIMITS)
+
+    assert {p.code for p in result.problems} == {"wrong_charging_destination"}
     assert gw.sent == []

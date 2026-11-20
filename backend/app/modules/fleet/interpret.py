@@ -395,7 +395,8 @@ def _robot_state(
         return RobotState.ERROR
     if mission is not None:
         if mission.type is MissionType.parking:
-            return RobotState.GOING_TO_CHARGE
+            to_charger = mission.end_point is not None and mission.end_point == prev.charger
+            return RobotState.GOING_TO_CHARGE if to_charger else RobotState.RETURNING
         last = len(mission.destinations) - 1
         return (
             RobotState.RETURNING

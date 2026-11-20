@@ -508,3 +508,59 @@ async def test_rosbridge_down_or_silent_falls_back_to_polling(
         assert (await scene.state())["rosbridge"]["forbidden_total"] == forbidden_before
     finally:
         hub.close()
+
+
+# ---------- charging flow (P5, B3: allowed on fake robots) ----------
+
+
+async def test_charge_then_home_on_the_fake_robot_with_rosbridge(
+    scene: Scene, client: AsyncClient, db_session: AsyncSession, dispatcher: Dispatcher
+) -> None:
+    import asyncio
+
+    from app.modules.fleet.events import ChargingCompleted
+
+    hub = await _with_rosbridge(scene, db_session)
+    try:
+        await scene.fake("/debug/battery", pct=40)
+        await scene.poll()
+        robot = await scene.robot()
+        charger_id, home_id = robot.charging_destination_id, robot.return_destination_id
+        assert charger_id is not None and home_id is not None
+        to_charger = await fleet_service.plan_mission(
+            db_session, robot, MissionType.parking, [PlannedStop(charger_id, None, [])]
+        )
+        to_charger_id = to_charger.id
+        await db_session.commit()
+        await scene.dispatch(to_charger_id)  # through RobotGateway.go_charge
+        assert (await scene.state())["status"]["last_mission_type"] == "parking"
+
+        await scene.tick(2)
+        await scene.tick(10)  # docked
+        await asyncio.sleep(1.2)  # battery_state (charging) arrives on rosbridge
+        await scene.tick(2)
+        assert (await scene.mission(to_charger_id)).state is MissionState.COMPLETED
+        assert (await scene.robot()).state is RobotState.CHARGING
+
+        await scene.step(3600)  # full
+        await asyncio.sleep(1.2)
+        await scene.poll()
+        assert (await scene.robot()).state is RobotState.IDLE
+        assert await outbox_rows(db_session, ChargingCompleted.__name__)
+
+        robot = await scene.robot()
+        home = await fleet_service.plan_mission(
+            db_session, robot, MissionType.parking, [PlannedStop(home_id, None, [])]
+        )
+        home_mission_id = home.id
+        await db_session.commit()
+        await scene.dispatch(home_mission_id)
+        assert (await scene.robot()).state is RobotState.RETURNING
+        await scene.tick(2)
+        await scene.tick(10)
+        assert (await scene.mission(home_mission_id)).state is MissionState.COMPLETED
+        assert (await scene.robot()).state is RobotState.IDLE
+        assert (await scene.state())["missions_received"] == 2
+        assert (await scene.state())["rosbridge"]["forbidden_total"] == 0
+    finally:
+        hub.close()

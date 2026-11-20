@@ -246,9 +246,55 @@ async def test_an_empty_mission_is_refused_before_sending() -> None:
     assert rec.requests == []
 
 
-def test_the_gateway_cannot_send_a_robot_to_charge_by_itself() -> None:
-    """Charging is a parking mission through fleet/dispatch.py (validated, B3-gated)."""
-    assert not hasattr(TactileRestGateway, "go_charge")
+def test_only_dispatch_sends_a_robot_to_charge() -> None:
+    """Charging is a parking mission sent by fleet/dispatch.py (validated, B3-gated)."""
+    app_dir = Path(tactile_rest.__file__).resolve().parents[2]
+    callers = sorted(
+        str(f.relative_to(app_dir))
+        for f in app_dir.rglob("*.py")
+        if ".go_charge(" in f.read_text(encoding="utf-8")
+    )
+    assert callers == ["modules/fleet/dispatch.py"]
+
+
+async def test_go_charge_is_one_parking_mission_to_the_charger() -> None:
+    rec = Recorder()
+
+    await gateway("fake", rec).go_charge(robot())
+
+    (request,) = rec.requests
+    assert request.url.path == "/execute_mission"
+    assert rec.body() == {
+        "destinations": [CHARGER.model_dump()],
+        "mission_type": "parking",
+        "loop_mission": False,
+    }
+
+
+@pytest.mark.parametrize("mode", ["lan", "cloud"])
+async def test_go_charge_on_real_robots_waits_for_b3(mode: str) -> None:
+    rec = Recorder()
+    ref = robot(base_url="http://10.0.0.5:18080", token=TOKEN)
+
+    with pytest.raises(NotSupported) as err:
+        await gateway(mode, rec).go_charge(ref)
+
+    assert err.value.blocker == "B3" and rec.requests == []
+    await gateway(mode, rec, tactile_charge_via_parking=True).go_charge(ref)
+    assert len(rec.requests) == 1
+
+
+async def test_go_charge_without_a_charger_or_with_no_answer_is_never_retried() -> None:
+    rec = Recorder()
+    no_charger = RobotRef(**{**robot().__dict__, "charging_destination": None})
+    with pytest.raises(MissionInvalid):
+        await gateway("fake", rec).go_charge(no_charger)
+    assert rec.requests == []
+
+    slow = Recorder(raising(httpx.ReadTimeout("slow")))
+    with pytest.raises(RobotUnavailable) as err:
+        await gateway("fake", slow).go_charge(robot())
+    assert len(slow.requests) == 1 and err.value.maybe_sent is True
 
 
 # ---------- status (read-only, retried) ----------

@@ -321,9 +321,14 @@ def test_rule6_destinations_gone_from_the_map_are_refused() -> None:
     assert [p.code for p in validate_mission(TR3, status(), stale, LIMITS)] == ["destination_stale"]
 
 
-def test_rule6_parking_goes_to_the_robots_own_charger() -> None:
+def test_rule6_parking_goes_to_the_robots_own_charger_or_home() -> None:
     other = MissionPlan("parking", [StopFacts(B1, None)])
     assert "wrong_charging_destination" in codes(TR3, other)
+    home = MissionPlan("parking", [StopFacts(DEPOT, None)])
+    assert codes(TR3, home) == set()  # back from the charger
+    assert "wrong_charging_destination" in codes(TR4, GOOD_PARKING)  # another robot's charger
+    both = MissionPlan("parking", [StopFacts(CHARGER, None), StopFacts(DEPOT, None)])
+    assert "wrong_charging_destination" in codes(TR3, both)
     loaded = MissionPlan("parking", [StopFacts(CHARGER, None, parcels=[parcel(1)])])
     assert "parcels_on_parking" in codes(TR3, loaded)
 

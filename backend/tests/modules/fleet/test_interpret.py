@@ -563,3 +563,15 @@ def test_the_charging_flag_never_hides_a_mission_in_progress() -> None:
     curr = status(ROUTE, current_destination_index=0)
     state = run(robot(), curr, mission(), ros=RosView(charging=True))[0]
     assert state is RobotState.DELIVERING
+
+
+def test_a_parking_trip_home_from_the_charger_is_returning_and_finishes_home() -> None:
+    m = mission(MissionState.DISPATCHED, route=("DEPOT",), mission_type=MissionType.parking)
+    on_the_way = status(("DEPOT",), x=-1.0, y=0.5, last_mission_type="parking")
+    assert run(robot(), on_the_way, m) == (RobotState.RETURNING, [Confirmed()])
+    home = status(("DEPOT",), occupied=False, last_mission_type="parking")
+    prev = robot(state=RobotState.RETURNING, return_point=POINTS["DEPOT"])
+    assert run(prev, home, mission(route=("DEPOT",), mission_type=MissionType.parking)) == (
+        RobotState.IDLE,
+        [Finished(), BackAtDepot()],
+    )

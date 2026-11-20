@@ -3809,7 +3809,7 @@
           "admin"
         ],
         "summary": "Send an idle robot to its charging base (moves the robot)",
-        "description": "A `parking` mission to the robot's charging destination (blocker B3), validated like every mission (planning/validation.py, parking branch: online, healthy, own charging destination, `loop_mission` false). The robot is set to GOING_TO_CHARGE under a per-robot lock before the call, so a double click cannot send two missions. Never retried automatically. 409 `robot_busy` / `robot_offline` / `robot_unhealthy`; 409 `not_supported` on real robots until B3 is resolved.",
+        "description": "Plans a `parking` mission to the robot's charging destination (blocker B3) under a per-robot lock; one open mission per robot, so a double click is a 409. The worker's dispatcher validates it against the robot's live status like every mission (planning/validation.py, parking branch: online, healthy, own charger, `loop_mission` false) and sends it once through `RobotGateway.go_charge`; a refusal there aborts the mission (`validation_failed`). Never retried automatically. 409 `robot_busy` / `robot_offline` / `robot_unhealthy` / `robot_on_hold` / `no_charging_destination`; 409 `not_supported` on real robots until B3 is resolved (`TACTILE_CHARGE_VIA_PARKING`). Once charged (battery_state on rosbridge, else the battery heuristic) at e_max(L) or more, planning sends the robot back to its return point.",
         "operationId": "admin_charge_robot",
         "security": [
           {

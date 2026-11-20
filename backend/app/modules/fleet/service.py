@@ -86,7 +86,7 @@ ROBOT_FLOW = StateMachine[RobotState](
         R.OFFLINE: frozenset(
             {R.IDLE, R.DELIVERING, R.RETURNING, R.GOING_TO_CHARGE, R.CHARGING, R.ERROR}
         ),
-        R.IDLE: frozenset({R.DELIVERING, R.GOING_TO_CHARGE, R.OFFLINE, R.ERROR}),
+        R.IDLE: frozenset({R.DELIVERING, R.RETURNING, R.GOING_TO_CHARGE, R.OFFLINE, R.ERROR}),
         R.DELIVERING: frozenset({R.RETURNING, R.IDLE, R.OFFLINE, R.ERROR}),
         R.RETURNING: frozenset({R.IDLE, R.OFFLINE, R.ERROR}),
         R.GOING_TO_CHARGE: frozenset({R.CHARGING, R.IDLE, R.OFFLINE, R.ERROR}),
