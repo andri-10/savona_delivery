@@ -250,10 +250,21 @@ async def resolve_for_parcel(
 ) -> int:
     """The parcel's situation was dealt with (released, closed): its unresolved alerts (of
     `codes`, default all) are resolved by the system."""
-    resolved = 0
-    for a in await repo.unresolved_for_parcel(session, parcel_id, codes):
+    return await _resolve(
+        session, await repo.unresolved_alerts(session, codes, parcel_id=parcel_id)
+    )
+
+
+async def resolve_for_robot(
+    session: AsyncSession, robot_id: uuid.UUID, codes: Sequence[AlertCode]
+) -> int:
+    """E.g. an admin resolved the robot's stuck mission: its `mission_stuck` alert is done."""
+    return await _resolve(session, await repo.unresolved_alerts(session, codes, robot_id=robot_id))
+
+
+async def _resolve(session: AsyncSession, alerts: Sequence[Alert]) -> int:
+    for a in alerts:
         a.state = AlertState.resolved
         a.resolved_at = clock.now()
         outbox.add(session, AlertUpdated(alert_id=a.id))
-        resolved += 1
-    return resolved
+    return len(alerts)

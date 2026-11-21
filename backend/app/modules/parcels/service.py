@@ -59,7 +59,9 @@ PARCEL_FLOW = StateMachine[ParcelState](
     {
         S.ANNOUNCED: frozenset({S.AT_DEPOT}),
         S.AT_DEPOT: frozenset({S.ASSIGNED, S.CLOSED}),
-        S.ASSIGNED: frozenset({S.OUT_FOR_DELIVERY, S.AT_DEPOT}),
+        # ASSIGNED → FAILED: an admin resolved a mission whose dispatch was never answered and
+        # the parcels left with the robot.
+        S.ASSIGNED: frozenset({S.OUT_FOR_DELIVERY, S.AT_DEPOT, S.FAILED}),
         S.OUT_FOR_DELIVERY: frozenset({S.DELIVERED, S.FAILED}),
         S.FAILED: frozenset({S.AT_DEPOT, S.CLOSED}),
     },
@@ -183,6 +185,27 @@ CLOSE_NOTES = {
 def _held_note(attempts: int) -> str:
     tries = "attempt" if attempts == 1 else "attempts"
     return f"Back at the depot; on hold after {attempts} delivery {tries}"
+
+
+def fail_unconfirmed(session: AsyncSession, parcel: Parcel, note: str) -> None:
+    """ASSIGNED → FAILED: they left with a robot that never confirmed the mission (admin
+    resolve). It counts as a delivery attempt."""
+    _transition(session, parcel, ParcelState.FAILED, note)
+    parcel.attempts += 1
+
+
+STAFF_BACK = "Back at the depot (confirmed by the campus staff)"
+
+
+async def back_at_depot(session: AsyncSession, parcel_ids: Sequence[uuid.UUID]) -> list[uuid.UUID]:
+    """Admin: these FAILED parcels are physically at the depot again (their robot never
+    reported back). Others are left alone. D18 applies as for any return."""
+    moved = []
+    for parcel in await repo.many(session, parcel_ids, lock=True):
+        if parcel.state is ParcelState.FAILED:
+            return_to_depot(session, parcel, STAFF_BACK)
+            moved.append(parcel.id)
+    return moved
 
 
 def return_to_depot(session: AsyncSession, parcel: Parcel, note: str = BACK_AT_DEPOT) -> None:

@@ -4878,6 +4878,243 @@
         "x-added": "Loading confirmation before departure (blocker B10)"
       }
     },
+    "/api/v1/admin/missions/{mission_id}/resolve": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Close a mission the robot gives no answer about (records only)",
+        "description": "For a mission stuck in DISPATCHING, DISPATCHED or IN_PROGRESS: ABORTED with `resolved_by_admin`; its parcels go where `parcels_at_depot` says; the robot is put on hold until released. Nothing is sent to the robot and the mission is never resent. 409 `mission_not_running` (not in those states), `dispatch_in_progress` (claimed less than TELEMETRY_DISPATCH_RESOLVE_SECONDS ago), `robot_reports_mission` (telemetry shows the robot driving: use stop instead).",
+        "operationId": "admin_resolve_mission",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "mission_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Mission Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MissionResolveIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-4"
+        ],
+        "x-added": "Admin mission recovery (P6): records only, never a robot command"
+      }
+    },
+    "/api/v1/admin/missions/{mission_id}/parcels-back": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Confirm the FAILED parcels of an aborted mission are back at the depot",
+        "description": "For a robot that never reported back at its return point (which would have done this by itself): its FAILED parcels go AT_DEPOT and are planned again, unless they reached the retry limit (D18: held). Parcels already moved on are left alone. Records only. 409 `mission_not_aborted`.",
+        "operationId": "admin_mission_parcels_back",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "mission_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Mission Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParcelsBackOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-1",
+          "AD-4"
+        ],
+        "x-added": "Admin mission recovery (P6): records only, never a robot command"
+      }
+    },
     "/api/v1/admin/destinations": {
       "get": {
         "tags": [
@@ -6927,6 +7164,7 @@
           "validation_failed",
           "robot_error",
           "robot_offline",
+          "resolved_by_admin",
           "unknown"
         ],
         "title": "AbortReason",
@@ -9328,6 +9566,20 @@
         ],
         "title": "MissionOut"
       },
+      "MissionResolveIn": {
+        "properties": {
+          "parcels_at_depot": {
+            "type": "boolean",
+            "title": "Parcels At Depot",
+            "description": "true: the staff have the mission's parcels at the depot (the robot never left, or was unloaded) → they are planned again; false: they are with the robot → FAILED until it is back at its depot or `parcels-back` is called"
+          }
+        },
+        "type": "object",
+        "required": [
+          "parcels_at_depot"
+        ],
+        "title": "MissionResolveIn"
+      },
       "MissionState": {
         "type": "string",
         "enum": [
@@ -10130,6 +10382,30 @@
           "parcel"
         ],
         "title": "ParcelUpdatedEvent"
+      },
+      "ParcelsBackOut": {
+        "properties": {
+          "mission_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Mission Id"
+          },
+          "parcel_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Parcel Ids",
+            "description": "Parcels moved FAILED → AT_DEPOT"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mission_id",
+          "parcel_ids"
+        ],
+        "title": "ParcelsBackOut"
       },
       "PasswordResetConfirmIn": {
         "properties": {

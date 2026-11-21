@@ -230,6 +230,30 @@ async def parcels_last_aborted_on(
     return list(rows)
 
 
+async def parcels_whose_latest_mission_is(
+    session: AsyncSession, mission_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """The mission's parcels that were not put on a later mission since."""
+    mine = (
+        select(MissionStopParcel.parcel_id)
+        .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+        .where(MissionStop.mission_id == mission_id)
+    )
+    latest = (
+        select(MissionStopParcel.parcel_id, Mission.id.label("mission_id"))
+        .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+        .join(Mission, Mission.id == MissionStop.mission_id)
+        .where(MissionStopParcel.parcel_id.in_(mine))
+        .order_by(MissionStopParcel.parcel_id, Mission.created_at.desc(), Mission.id.desc())
+        .ext(distinct_on(MissionStopParcel.parcel_id))
+        .subquery()
+    )
+    rows = await session.scalars(
+        select(latest.c.parcel_id).where(latest.c.mission_id == mission_id)
+    )
+    return list(rows)
+
+
 async def open_mission_id(
     session: AsyncSession, robot_id: uuid.UUID, *, other_than: uuid.UUID | None = None
 ) -> uuid.UUID | None:

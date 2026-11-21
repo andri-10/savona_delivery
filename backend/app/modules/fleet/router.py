@@ -20,7 +20,9 @@ from app.modules.fleet.schemas import (
     MapConfigOut,
     MissionDetailOut,
     MissionOut,
+    MissionResolveIn,
     MissionState,
+    ParcelsBackOut,
     RobotActionOut,
     RobotDetailOut,
     RobotHoldIn,
@@ -207,6 +209,48 @@ async def confirm_mission_loaded(
     out = await views.mission_out(session, mission_id)
     assert out is not None
     return out
+
+
+RECOVERY_ADDED = "Admin mission recovery (P6): records only, never a robot command"
+
+
+@missions_router.post(
+    "/{mission_id}/resolve",
+    response_model=MissionDetailOut,
+    responses=error_responses(404, 409),
+    summary="Close a mission the robot gives no answer about (records only)",
+    description="For a mission stuck in DISPATCHING, DISPATCHED or IN_PROGRESS: ABORTED with "
+    "`resolved_by_admin`; its parcels go where `parcels_at_depot` says; the robot is put on "
+    "hold until released. Nothing is sent to the robot and the mission is never resent. 409 "
+    "`mission_not_running` (not in those states), `dispatch_in_progress` (claimed less than "
+    "TELEMETRY_DISPATCH_RESOLVE_SECONDS ago), `robot_reports_mission` (telemetry shows the "
+    "robot driving: use stop instead).",
+    openapi_extra=reqs("AD-4", added=RECOVERY_ADDED),
+)
+async def resolve_mission(
+    mission_id: UUID, body: MissionResolveIn, session: SessionDep, admin: AdminDep
+) -> MissionDetailOut:
+    await actions.resolve_mission(
+        session, mission_id, admin.id, parcels_at_depot=body.parcels_at_depot
+    )
+    return await views.mission_detail(session, mission_id)
+
+
+@missions_router.post(
+    "/{mission_id}/parcels-back",
+    response_model=ParcelsBackOut,
+    responses=error_responses(404, 409),
+    summary="Confirm the FAILED parcels of an aborted mission are back at the depot",
+    description="For a robot that never reported back at its return point (which would have "
+    "done this by itself): its FAILED parcels go AT_DEPOT and are planned again, unless they "
+    "reached the retry limit (D18: held). Parcels already moved on are left alone. Records "
+    "only. 409 `mission_not_aborted`.",
+    openapi_extra=reqs("AD-1", "AD-4", added=RECOVERY_ADDED),
+)
+async def mission_parcels_back(
+    mission_id: UUID, session: SessionDep, admin: AdminDep
+) -> ParcelsBackOut:
+    return await actions.parcels_back(session, mission_id, admin.id)
 
 
 @destinations_router.get(

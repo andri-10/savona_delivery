@@ -189,14 +189,18 @@ async def page_alerts(
     return list(rows), int(total or 0)
 
 
-async def unresolved_for_parcel(
-    session: AsyncSession, parcel_id: uuid.UUID, codes: Sequence[AlertCode] | None
+async def unresolved_alerts(
+    session: AsyncSession,
+    codes: Sequence[AlertCode] | None,
+    *,
+    parcel_id: uuid.UUID | None = None,
+    robot_id: uuid.UUID | None = None,
 ) -> list[Alert]:
-    query = (
-        select(Alert)
-        .where(Alert.parcel_id == parcel_id, Alert.state != AlertState.resolved)
-        .with_for_update()
-    )
+    query = select(Alert).where(Alert.state != AlertState.resolved).with_for_update()
+    if parcel_id is not None:
+        query = query.where(Alert.parcel_id == parcel_id)
+    if robot_id is not None:
+        query = query.where(Alert.robot_id == robot_id)
     if codes:
         query = query.where(Alert.code.in_(codes))
     return list(await session.scalars(query))

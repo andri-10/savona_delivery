@@ -62,6 +62,7 @@ class AbortReason(StrEnum):
     validation_failed = "validation_failed"  # refused by validate_mission(); never sent
     robot_error = "robot_error"
     robot_offline = "robot_offline"
+    resolved_by_admin = "resolved_by_admin"  # no answer from the robot: closed in our records
     unknown = "unknown"
 
 
@@ -178,6 +179,19 @@ class RobotStopOut(BaseModel):
     robot_id: UUID
     acknowledged_at: datetime = Field(description="When the robot answered `stop_mission`")
     had_active_mission: bool = Field(description="Whether our records showed a mission")
+
+
+class MissionResolveIn(BaseModel):
+    parcels_at_depot: bool = Field(
+        description="true: the staff have the mission's parcels at the depot (the robot never "
+        "left, or was unloaded) → they are planned again; false: they are with the robot → "
+        "FAILED until it is back at its depot or `parcels-back` is called"
+    )
+
+
+class ParcelsBackOut(BaseModel):
+    mission_id: UUID
+    parcel_ids: list[UUID] = Field(description="Parcels moved FAILED → AT_DEPOT")
 
 
 class MissionStopOut(BaseModel):

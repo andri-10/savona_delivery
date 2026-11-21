@@ -116,6 +116,8 @@ class MissionAborted:
     mission_id: uuid.UUID
     reason: str  # AbortReason
     parcel_ids: list[uuid.UUID] = field(default_factory=list)
+    # resolved_by_admin only: the staff confirmed the parcels are at the depot.
+    parcels_at_depot: bool = False
 
     def aggregate_key(self) -> str:
         return f"robot:{self.robot_id}"

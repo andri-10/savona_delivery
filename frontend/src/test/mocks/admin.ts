@@ -217,6 +217,39 @@ export const adminHandlers = [
     m.loaded_at = m.loaded_at ?? at(0);
     return response(200).json(toMission(m));
   }),
+  // Mission recovery: records only (the mock robots never answer, so DELIVERING ones refuse)
+  http.post("/api/v1/admin/missions/{mission_id}/resolve", ({ params, response }) => {
+    const m = missions.find((x) => x.id === params.mission_id);
+    if (!m) return response(404).json(notFound("Mission"));
+    if (!["DISPATCHING", "DISPATCHED", "IN_PROGRESS"].includes(m.state)) {
+      return response(409).json({ code: "mission_not_running", message: "Only a mission that left PLANNED and has not ended can be resolved", details: { state: m.state } });
+    }
+    const robot = robots.find((r) => r.id === m.robot_id);
+    if (robot && ["DELIVERING", "RETURNING", "GOING_TO_CHARGE"].includes(robot.state)) {
+      return response(409).json({ code: "robot_reports_mission", message: "Telemetry shows the robot driving a mission: stop it instead", details: null });
+    }
+    m.state = "ABORTED";
+    m.aborted_reason = "resolved_by_admin";
+    m.finished_at = at(0);
+    if (robot) {
+      robot.on_hold = true;
+      robot.hold_reason = "admin: mission resolved";
+    }
+    return response(200).json(m);
+  }),
+  http.post("/api/v1/admin/missions/{mission_id}/parcels-back", ({ params, response }) => {
+    const m = missions.find((x) => x.id === params.mission_id);
+    if (!m) return response(404).json(notFound("Mission"));
+    if (m.state !== "ABORTED") {
+      return response(409).json({ code: "mission_not_aborted", message: "Only the parcels of an aborted mission are held for their robot", details: { state: m.state } });
+    }
+    const moved = parcels.filter((p) => p.mission_id === m.id && p.state === "FAILED");
+    for (const p of moved) {
+      p.state = "AT_DEPOT";
+      p.timeline.push({ state: "AT_DEPOT", at: at(0), note: "Back at the depot (confirmed by the campus staff)" });
+    }
+    return response(200).json({ mission_id: m.id, parcel_ids: moved.map((p) => p.id) });
+  }),
   http.get("/api/v1/admin/missions", ({ request, query, response }) => {
     const robotId = query.get("robot_id");
     const states = query.getAll("state");

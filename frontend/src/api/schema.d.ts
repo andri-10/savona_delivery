@@ -742,6 +742,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/missions/{mission_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close a mission the robot gives no answer about (records only)
+         * @description For a mission stuck in DISPATCHING, DISPATCHED or IN_PROGRESS: ABORTED with `resolved_by_admin`; its parcels go where `parcels_at_depot` says; the robot is put on hold until released. Nothing is sent to the robot and the mission is never resent. 409 `mission_not_running` (not in those states), `dispatch_in_progress` (claimed less than TELEMETRY_DISPATCH_RESOLVE_SECONDS ago), `robot_reports_mission` (telemetry shows the robot driving: use stop instead).
+         */
+        post: operations["admin_resolve_mission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/missions/{mission_id}/parcels-back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm the FAILED parcels of an aborted mission are back at the depot
+         * @description For a robot that never reported back at its return point (which would have done this by itself): its FAILED parcels go AT_DEPOT and are planned again, unless they reached the retry limit (D18: held). Parcels already moved on are left alone. Records only. 409 `mission_not_aborted`.
+         */
+        post: operations["admin_mission_parcels_back"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/destinations": {
         parameters: {
             query?: never;
@@ -1077,7 +1117,7 @@ export interface components {
          * @description Fixed reasons only: free text could carry robot URLs/IPs from exception messages.
          * @enum {string}
          */
-        AbortReason: "stopped_by_admin" | "stopped_on_robot" | "dispatch_failed" | "validation_failed" | "robot_error" | "robot_offline" | "unknown";
+        AbortReason: "stopped_by_admin" | "stopped_on_robot" | "dispatch_failed" | "validation_failed" | "robot_error" | "robot_offline" | "resolved_by_admin" | "unknown";
         /** AccessCodeOut */
         AccessCodeOut: {
             /**
@@ -2063,6 +2103,14 @@ export interface components {
             /** Finished At */
             finished_at: string | null;
         };
+        /** MissionResolveIn */
+        MissionResolveIn: {
+            /**
+             * Parcels At Depot
+             * @description true: the staff have the mission's parcels at the depot (the robot never left, or was unloaded) → they are planned again; false: they are with the robot → FAILED until it is back at its depot or `parcels-back` is called
+             */
+            parcels_at_depot: boolean;
+        };
         /**
          * MissionState
          * @enum {string}
@@ -2379,6 +2427,19 @@ export interface components {
              */
             type: "parcel.updated";
             parcel: components["schemas"]["CustomerParcelOut"];
+        };
+        /** ParcelsBackOut */
+        ParcelsBackOut: {
+            /**
+             * Mission Id
+             * Format: uuid
+             */
+            mission_id: string;
+            /**
+             * Parcel Ids
+             * @description Parcels moved FAILED → AT_DEPOT
+             */
+            parcel_ids: string[];
         };
         /** PasswordResetConfirmIn */
         PasswordResetConfirmIn: {
@@ -6624,6 +6685,180 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MissionOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_resolve_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mission_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MissionResolveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissionDetailOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_mission_parcels_back: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mission_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParcelsBackOut"];
                 };
             };
             /** @description Missing, invalid or expired credentials */

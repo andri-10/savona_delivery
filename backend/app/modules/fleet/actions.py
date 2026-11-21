@@ -1,27 +1,37 @@
 """Admin actions on a robot. `stop` and `say` call the robot exactly once, synchronously, with
 no database transaction open during the call, and are never retried automatically. `charge`
 never calls the robot here: it plans a parking mission that `fleet/dispatch.py` validates and
-sends (the only path to `execute_mission` / `go_charge`)."""
+sends (the only path to `execute_mission` / `go_charge`).
+
+Mission recovery (`resolve_mission`, `parcels_back`) only changes our records: it never sends
+anything to a robot and never resends a mission."""
 
 import logging
 import uuid
+from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.robots.base import RobotError, RobotGateway
+from app.core import outbox
 from app.core.clock import clock
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.modules.fleet import repository as repo
 from app.modules.fleet import service
+from app.modules.fleet.events import MissionAborted, ParcelsBackAtDepot
+from app.modules.fleet.models import Mission
 from app.modules.fleet.schemas import (
+    AbortReason,
     MissionState,
     MissionType,
+    ParcelsBackOut,
     RobotActionOut,
     RobotState,
     RobotStopOut,
 )
 from app.modules.fleet.views import robot_not_found
+from app.modules.parcels import service as parcels_service
 from app.modules.planning.validation import Limits
 
 logger = logging.getLogger("app.fleet.actions")
@@ -121,3 +131,102 @@ async def charge_robot(
     )
     logger.info("Admin %s sent robot %s to charge (mission %s)", admin_id, robot.name, mission.id)
     return RobotActionOut(robot_id=robot_id, action="charge", accepted_at=clock.now())
+
+
+# ---------- mission recovery (records only) ----------
+
+RUNNING_MISSION_STATES = (
+    MissionState.DISPATCHING,
+    MissionState.DISPATCHED,
+    MissionState.IN_PROGRESS,
+)
+ROBOT_DRIVING = (RobotState.DELIVERING, RobotState.RETURNING, RobotState.GOING_TO_CHARGE)
+
+
+def _mission_not_found() -> AppError:
+    return AppError("not_found", "Mission not found", 404)
+
+
+async def resolve_mission(
+    session: AsyncSession, mission_id: uuid.UUID, admin_id: uuid.UUID, *, parcels_at_depot: bool
+) -> Mission:
+    """Close a mission stuck in DISPATCHING / DISPATCHED / IN_PROGRESS that the robot gives no
+    answer about. Records only: ABORTED (`resolved_by_admin`), parcels where the admin says
+    they are, robot on hold until released. Refused while a dispatch may still be in flight or
+    while telemetry shows the robot driving (then stop it instead)."""
+    mission = await repo.lock_mission(session, mission_id)
+    if mission is None:
+        raise _mission_not_found()
+    if mission.state not in RUNNING_MISSION_STATES:
+        raise AppError(
+            "mission_not_running",
+            "Only a mission that left PLANNED and has not ended can be resolved",
+            409,
+            {"state": mission.state.value},
+        )
+    settings = get_settings()
+    if mission.state is MissionState.DISPATCHING and (
+        mission.dispatch_claimed_at is None
+        or clock.now() - mission.dispatch_claimed_at
+        < timedelta(seconds=settings.telemetry_dispatch_resolve_seconds)
+    ):
+        raise AppError(
+            "dispatch_in_progress",
+            "The mission is being sent; telemetry settles it shortly. Try again later",
+            409,
+        )
+    robot = await repo.lock_robot(session, mission.robot_id)
+    assert robot is not None  # FK
+    if robot.state in ROBOT_DRIVING:
+        raise AppError(
+            "robot_reports_mission",
+            "Telemetry shows the robot driving a mission: stop it instead "
+            "(POST /admin/robots/{id}/stop)",
+            409,
+        )
+    service.set_mission_state(mission, MissionState.ABORTED)
+    mission.aborted_reason = AbortReason.resolved_by_admin
+    mission.finished_at = clock.now()
+    outbox.add(
+        session,
+        MissionAborted(
+            robot_id=robot.id,
+            mission_id=mission.id,
+            reason=AbortReason.resolved_by_admin.value,
+            parcel_ids=await repo.parcel_ids_of_mission(session, mission.id),
+            parcels_at_depot=parcels_at_depot,
+        ),
+    )
+    # Someone must check the robot before planning uses it again.
+    await service.hold_robot(session, robot.id, "mission resolved", by_admin=True)
+    logger.warning(
+        "Admin %s resolved mission %s (%s, parcels %s)",
+        admin_id,
+        mission.id,
+        robot.name,
+        "at the depot" if parcels_at_depot else "with the robot",
+    )
+    return mission
+
+
+async def parcels_back(
+    session: AsyncSession, mission_id: uuid.UUID, admin_id: uuid.UUID
+) -> ParcelsBackOut:
+    """The staff confirm the FAILED parcels of an aborted mission are at the depot (the robot
+    never reported back at its return point, which would have done this). Records only."""
+    mission = await repo.get_mission(session, mission_id)
+    if mission is None:
+        raise _mission_not_found()
+    if mission.state is not MissionState.ABORTED:
+        raise AppError(
+            "mission_not_aborted",
+            "Only the parcels of an aborted mission are held for their robot",
+            409,
+            {"state": mission.state.value},
+        )
+    candidates = await repo.parcels_whose_latest_mission_is(session, mission.id)
+    moved = await parcels_service.back_at_depot(session, candidates)
+    if moved:
+        outbox.add(session, ParcelsBackAtDepot(robot_id=mission.robot_id, parcel_ids=moved))
+    logger.info("Admin %s: %d parcel(s) of mission %s back", admin_id, len(moved), mission.id)
+    return ParcelsBackOut(mission_id=mission.id, parcel_ids=moved)

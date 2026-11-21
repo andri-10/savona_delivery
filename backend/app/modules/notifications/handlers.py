@@ -391,6 +391,10 @@ async def alert_battery_low(session: AsyncSession, event: BatteryLow, ctx: Handl
 async def alert_mission_aborted(
     session: AsyncSession, event: MissionAborted, ctx: HandlerContext
 ) -> None:
+    if event.reason == "resolved_by_admin":
+        # An admin closed it: nothing new to tell them, and its "stuck" alert is done.
+        await service.resolve_for_robot(session, event.robot_id, [AlertCode.mission_stuck])
+        return
     code = (
         AlertCode.dispatch_failed
         if event.reason == "dispatch_failed"
