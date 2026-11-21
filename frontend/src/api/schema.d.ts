@@ -2162,7 +2162,7 @@ export interface components {
             arrived_at: string | null;
             /** Left At */
             left_at: string | null;
-            /** @description Null for the return point */
+            /** @description Null for the return point and for a parking mission's destination */
             outcome: components["schemas"]["StopOutcome"] | null;
         };
         /**

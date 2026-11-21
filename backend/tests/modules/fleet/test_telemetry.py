@@ -18,6 +18,7 @@ from app.modules.fleet.models import Mission, MissionStop, Robot, RobotSample
 from app.modules.fleet.schemas import (
     AbortReason,
     MissionState,
+    MissionType,
     RobotState,
     StopOutcome,
 )
@@ -645,3 +646,50 @@ async def test_finished_missions_are_not_watched(
     run.clock.advance(timedelta(hours=2))
 
     assert await run.telemetry.watch_stuck_missions() == 0
+
+
+async def test_a_parking_trip_records_its_arrival_and_has_no_stop_outcome(
+    db_session: AsyncSession,
+    worker_sessions: SessionFactory,
+    telemetry: Telemetry,
+    clock: FixedClock,
+) -> None:
+    """P5B note: the destination of a parking mission is not a delivery stop (nothing is
+    handed over), so it gets an arrival time and no PENDING outcome."""
+    from app.modules.fleet import service as fleet_service
+    from app.modules.fleet import views
+    from app.modules.fleet.models import RobotDestination
+    from tests.factories import make_robot
+
+    robot = await make_robot(db_session)
+    robot_id = robot.id
+    home = await db_session.get(RobotDestination, robot.return_destination_id)
+    assert home is not None
+    home_point = {"x": home.x, "y": home.y, "yaw": 0.0, "name": home.name}
+    mission = await fleet_service.plan_mission(
+        db_session,
+        robot,
+        MissionType.parking,
+        [fleet_service.PlannedStop(home.id, None, [])],
+    )
+    await db_session.commit()
+    mission_id = mission.id
+    assert (await dispatch_mission(worker_sessions, FakeGateway(), mission_id, LIMITS)).outcome == (
+        "dispatched"
+    )
+
+    def reading(**changes: Any) -> RobotStatus:
+        base = status(last_mission_type="parking", x=40.0, y=40.0).model_dump()
+        base["current_mission_destinations"] = [home_point]
+        return RobotStatus.model_validate(base | changes)
+
+    clock.advance(timedelta(seconds=2))
+    await telemetry.apply(robot_id, reading(occupied=True), clock.now())  # driving home
+    clock.advance(timedelta(seconds=30))
+    await telemetry.apply(robot_id, reading(occupied=False, x=home.x, y=home.y), clock.now())
+
+    detail = await views.mission_detail(db_session, mission_id)
+    assert detail.state is MissionState.COMPLETED
+    (stop,) = detail.stops
+    assert stop.arrived_at == clock.now()
+    assert stop.outcome is None

@@ -9789,7 +9789,7 @@
                 "type": "null"
               }
             ],
-            "description": "Null for the return point"
+            "description": "Null for the return point and for a parking mission's destination"
           }
         },
         "type": "object",

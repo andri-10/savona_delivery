@@ -25,6 +25,7 @@ from app.modules.fleet.schemas import (
     MissionOut,
     MissionState,
     MissionStopOut,
+    MissionType,
     PointOut,
     RobotDetailOut,
     RobotHealthOut,
@@ -297,7 +298,11 @@ async def mission_detail(session: AsyncSession, mission_id: uuid.UUID) -> Missio
                 parcel_ids=parcels.get(s.id, []),
                 arrived_at=s.arrived_at,
                 left_at=s.left_at,
-                outcome=None if s.is_return else (s.outcome or StopOutcome.PENDING),
+                # Only delivery stops hand something over; the return point and a parking
+                # mission's destination (charger or depot) have no outcome.
+                outcome=None
+                if s.is_return or mission.type is MissionType.parking
+                else (s.outcome or StopOutcome.PENDING),
             )
             for s in stops
         ],

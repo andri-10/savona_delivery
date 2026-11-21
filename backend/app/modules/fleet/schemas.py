@@ -204,7 +204,9 @@ class MissionStopOut(BaseModel):
     parcel_ids: list[UUID]
     arrived_at: datetime | None
     left_at: datetime | None
-    outcome: StopOutcome | None = Field(description="Null for the return point")
+    outcome: StopOutcome | None = Field(
+        description="Null for the return point and for a parking mission's destination"
+    )
 
 
 class MissionDetailOut(MissionOut):

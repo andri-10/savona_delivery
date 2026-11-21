@@ -70,7 +70,7 @@ from app.modules.fleet.interpret import (
     interpret,
 )
 from app.modules.fleet.models import Mission, MissionStop, Robot, RobotSample
-from app.modules.fleet.schemas import AbortReason, MissionState, RobotState
+from app.modules.fleet.schemas import AbortReason, MissionState, MissionType, RobotState
 from app.modules.parcels import service as parcels_service
 
 logger = logging.getLogger("app.fleet.telemetry")
@@ -384,7 +384,11 @@ class Telemetry:
                     service.set_mission_state(mission, MissionState.COMPLETED)
                     mission.finished_at = at
                     for stop in stops:
-                        if stop.is_return:
+                        # The end of the route: the return point, or the destination of a
+                        # parking mission (charger, or the depot for a trip home).
+                        if stop.is_return or (
+                            mission.type is MissionType.parking and stop is stops[-1]
+                        ):
                             stop.arrived_at = stop.arrived_at or at
                     outbox.add(
                         session,
