@@ -35,4 +35,5 @@ def test_only_the_real_override_takes_robot_mode_from_env() -> None:
         mode = real[name]["environment"]["ROBOT_MODE"]
         assert mode.startswith("${ROBOT_MODE:?"), name  # refuses to start without it
         assert real[name]["environment"]["TELEMETRY_ROBOT_TIME_SCALE"] == "1"
+        assert real[name]["environment"]["REAL_ROBOTS_COMPOSE"] == "true"
     assert set(real) == {"backend", "worker"}  # no fake robots, nothing else changed

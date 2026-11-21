@@ -20,6 +20,9 @@ x-real-robots: &real-robots
   ROBOT_MODE: ${ROBOT_MODE:?set ROBOT_MODE=lan or cloud in .env to use docker-compose.real.yml}
   ROBOTS_CONFIG: /app/config/robots.yaml
   TELEMETRY_ROBOT_TIME_SCALE: "1"  # real robots run in real time
+  # Tells the backend this override was used on purpose: with APP_ENV=prod it refuses
+  # ROBOT_MODE=lan|cloud without it (docker-compose.prod.yml pins ROBOT_MODE=fake).
+  REAL_ROBOTS_COMPOSE: "true"
 
 services:
   backend:
