@@ -353,7 +353,7 @@ async def test_a_held_robot_gets_no_mission(
     assert gw.sent == []
 
 
-@pytest.mark.parametrize("made_by", ["planning", "admin charge"])
+@pytest.mark.parametrize("made_by", ["planning", "admin charge", "charger at the return point"])
 async def test_a_held_robot_gets_no_parking_mission_but_the_admins_trip_home(
     db_session: AsyncSession, worker_sessions: SessionFactory, clock: FixedClock, made_by: str
 ) -> None:
@@ -377,8 +377,12 @@ async def test_a_held_robot_gets_no_parking_mission_but_the_admins_trip_home(
         db_session.add(run)
         await db_session.flush()
         target, run_id = robot.return_destination_id, run.id
-    else:
+    elif made_by == "admin charge":
         target, run_id = robot.charging_destination_id, None
+    else:  # e.g. robots.yaml naming one spot twice: a trip "home" is then a charge trip
+        robot.charging_destination_id = robot.return_destination_id
+        await db_session.commit()
+        target, run_id = robot.return_destination_id, None
     assert target is not None
     mission = await fleet_service.plan_mission(
         db_session,

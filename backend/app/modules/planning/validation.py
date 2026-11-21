@@ -129,6 +129,7 @@ def validate_mission(
         and plan.mission_type == "parking"
         and len(plan.stops) == 1
         and robot.return_destination is not None
+        and robot.return_destination != robot.charging_destination  # never a charge trip
         and plan.stops[0].destination.name == robot.return_destination
     )
     _check_robot(robot, status, problems, hold_allowed=home_for_a_held_robot)

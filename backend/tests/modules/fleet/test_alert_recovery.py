@@ -9,6 +9,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.robots.base import RobotStatus
 from app.core.clock import FixedClock
 from app.modules.fleet.schemas import RobotState
 from app.modules.fleet.telemetry import Telemetry
@@ -128,3 +129,33 @@ async def test_an_admin_resolution_is_marked_admin(
     res = await client.post(f"/api/v1/admin/alerts/{alert_id}/resolve", headers=headers)
 
     assert res.json()["resolved_by"] == "admin"
+
+
+@pytest.mark.parametrize("break_", ["gap", "silent", "incomplete"])
+async def test_only_observed_healthy_time_counts(
+    db_session: AsyncSession,
+    telemetry: Telemetry,
+    clock: FixedClock,
+    dispatcher: Dispatcher,
+    break_: str,
+) -> None:
+    """A worker restart (a gap in the readings), a missed answer or a status lacking safety
+    fields restarts the clock: unobserved time never resolves an alert."""
+    robot_id = await _robot_with_alerts(db_session, RobotState.IDLE)
+
+    await _healthy_for(telemetry, clock, robot_id, 40)
+    if break_ == "gap":
+        clock.advance(timedelta(seconds=RULES.offline_after_s + 60))
+        await telemetry.apply(robot_id, status(), clock.now())
+    elif break_ == "silent":
+        clock.advance(timedelta(seconds=5))
+        await telemetry.apply(robot_id, None, clock.now())
+    else:
+        reading = status().model_dump()
+        del reading["navigation_is_fine"]
+        clock.advance(timedelta(seconds=5))
+        await telemetry.apply(robot_id, RobotStatus.model_validate(reading), clock.now())
+    await _healthy_for(telemetry, clock, robot_id, 40)
+    await drain(dispatcher)
+
+    assert await outbox_rows(db_session, "RobotRecovered") == []

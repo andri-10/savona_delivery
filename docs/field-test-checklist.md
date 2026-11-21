@@ -184,6 +184,10 @@ robot all the way.
       **[GO]** `api POST /admin/robots/<id>/charge`. Note: does it drive to the charger and
       dock; does `battery_state` report charging; when does the app show `CHARGING`. Hold the
       robot as soon as it is docked.
+- [ ] Wait until the app shows the robot `IDLE` at the charger (charged to
+      `TELEMETRY_CHARGE_DONE_PCT`, or undocked from its own screen). While it is `CHARGING`,
+      send-home answers 409 `robot_busy`: that is expected. Never release the robot to get
+      round it (planning would move it without a [GO]).
 - [ ] **[GO]** `api POST /admin/robots/<id>/home` while it is still held (send-home accepts a
       held robot and leaves it held): does it undock and drive back? Set the flag back to
       `false` before you leave.

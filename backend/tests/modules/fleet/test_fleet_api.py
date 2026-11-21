@@ -327,6 +327,20 @@ async def test_charge_refuses_a_held_robot_but_send_home_takes_it_home_still_hel
     assert held is not None and held.on_hold and held.hold_reason == "stopped_by_admin"
 
 
+async def test_send_home_refuses_a_robot_that_may_still_carry_unsent_parcels(
+    client: AsyncClient, db_session: AsyncSession, admin: dict[str, str], gateway: StopRecorder
+) -> None:
+    robot = await make_robot(db_session)
+    robot.on_hold, robot.hold_reason = True, "loaded, not sent: unload"
+    robot.x, robot.y = 50.0, 50.0
+    await db_session.commit()
+
+    res = await client.post(f"{ROBOTS}/{robot.id}/home", headers=admin)
+
+    assert (res.status_code, res.json()["code"]) == (409, "robot_loaded")
+    assert gateway.sent == []
+
+
 async def test_send_home_of_a_held_robot_still_needs_a_healthy_idle_robot(
     client: AsyncClient, db_session: AsyncSession, admin: dict[str, str], gateway: StopRecorder
 ) -> None:

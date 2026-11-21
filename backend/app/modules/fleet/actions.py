@@ -101,6 +101,9 @@ async def say(
     return RobotActionOut(robot_id=robot_id, action="say", accepted_at=clock.now())
 
 
+LOADED_NOT_SENT = "loaded, not sent"  # hold reason set by telemetry.release_stale_planned
+
+
 def _refuse(code: str, message: str) -> AppError:
     return AppError(code, message, 409)
 
@@ -131,6 +134,12 @@ async def send_home(
     once with `execute_mission`; nothing is sent from here. Allowed for a held robot (the usual
     case after a stop); it stays on hold at home, so planning still needs the admin's release."""
     robot = await _idle_robot_for_parking(session, robot_id, allow_held=True)
+    if robot.on_hold and (robot.hold_reason or "").startswith(LOADED_NOT_SENT):
+        raise _refuse(
+            "robot_loaded",
+            "The robot may still carry parcels of a trip that was never sent: unload it and "
+            "release it first",
+        )
     if robot.return_destination_id is None:
         raise _refuse("no_return_destination", "The robot has no return destination")
     home = await repo.get_destination(session, robot.return_destination_id)
@@ -188,14 +197,28 @@ async def update_destinations(
     robot = await repo.lock_robot(session, robot_id)
     if robot is None:
         raise robot_not_found()
-    if await repo.open_mission_id(session, robot.id) or robot.state in ROBOT_DRIVING:
-        raise _refuse("robot_busy", "The robot has an open mission or is driving")
+    if (
+        await repo.open_mission_id(session, robot.id)
+        or robot.state in ROBOT_DRIVING
+        or robot.state is RobotState.CHARGING  # docked at the current charger
+    ):
+        raise _refuse("robot_busy", "The robot has an open mission, is driving or charging")
     fields = body.model_fields_set
     new_return = body.return_destination_id if "return_destination_id" in fields else None
     new_charger = body.charging_destination_id
     for destination_id in (new_return, new_charger):
         if destination_id is not None:
             await _usable_destination(session, destination_id)
+    after_return = new_return if new_return is not None else robot.return_destination_id
+    after_charger = (
+        new_charger if "charging_destination_id" in fields else robot.charging_destination_id
+    )
+    if after_charger is not None and after_charger == after_return:
+        raise AppError(
+            "same_destination",
+            "The return point and the charger must be different destinations",
+            422,
+        )
     before = (robot.return_destination_id, robot.charging_destination_id)
     if new_return is not None:
         robot.return_destination_id = new_return

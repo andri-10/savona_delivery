@@ -280,6 +280,7 @@ class Telemetry:
             robot = await repo.lock_robot(session, robot_id)
             if robot is None:
                 return None
+            seen_before = robot.last_seen_at
             stops = await repo.stops_of(session, mission.id) if mission else []
             prev = await self._robot_view(session, robot)
             view = await self._mission_view(session, mission, stops) if mission else None
@@ -291,7 +292,7 @@ class Telemetry:
             speed = ros.speed_mps if ros else None
             moved = self._update_robot(robot, status, result, started or at, speed)
             service.set_robot_state(session, robot, result.robot_state, at, observed=True)
-            self._track_recovery(session, robot, at)
+            self._track_recovery(session, robot, status, at, seen_before)
             self._sample(session, robot, status, at)
             if moved:
                 outbox.add(session, RobotMoved(robot_id=robot.id))
@@ -467,10 +468,27 @@ class Telemetry:
             service.set_mission_state(mission, MissionState.IN_PROGRESS)
             outbox.add(session, MissionConfirmed(mission_id=mission.id, robot_id=mission.robot_id))
 
-    def _track_recovery(self, session: AsyncSession, robot: Robot, at: datetime) -> None:
+    def _track_recovery(
+        self,
+        session: AsyncSession,
+        robot: Robot,
+        status: RobotStatus | None,
+        at: datetime,
+        seen_before: datetime | None,
+    ) -> None:
         """Announce once that the robot has been online and healthy for `alert_clear_s` without
-        a break; going OFFLINE or ERROR again starts over (no flapping between alerts)."""
-        if robot.state in (RobotState.OFFLINE, RobotState.ERROR):
+        a break, counting observed time only: going OFFLINE or ERROR, a missed or incomplete
+        answer, or a gap longer than the offline threshold (e.g. a worker restart) starts over."""
+        gap = (
+            seen_before is not None
+            and (at - seen_before).total_seconds() > self.rules.offline_after_s
+        )
+        if (
+            robot.state in (RobotState.OFFLINE, RobotState.ERROR)
+            or status is None
+            or status.missing_safety_fields
+            or gap
+        ):
             robot.healthy_since, robot.recovery_reported = None, False
             return
         if robot.healthy_since is None:

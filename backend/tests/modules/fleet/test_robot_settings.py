@@ -156,3 +156,25 @@ async def test_only_admins_change_robots(client: AsyncClient, db_session: AsyncS
         headers=await _admin(client, db_session),
     )
     assert missing.status_code == 404
+
+
+async def test_refused_while_charging_and_for_one_spot_as_both_points(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """A docked robot would lose track of its charge; one destination as return point and
+    charger would turn a trip home into a charge trip."""
+    headers = await _admin(client, db_session)
+    other_id = (await make_destination(db_session)).id
+    charging_id = (await make_robot(db_session, state=RobotState.CHARGING)).id
+    robot = await make_robot(db_session)
+    robot_id, return_id = robot.id, robot.return_destination_id
+
+    docked = await client.patch(
+        f"{ROBOTS}/{charging_id}", json={"charging_destination_id": str(other_id)}, headers=headers
+    )
+    same = await client.patch(
+        f"{ROBOTS}/{robot_id}", json={"charging_destination_id": str(return_id)}, headers=headers
+    )
+
+    assert (docked.status_code, docked.json()["code"]) == (409, "robot_busy")
+    assert (same.status_code, same.json()["code"]) == (422, "same_destination")
