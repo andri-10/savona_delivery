@@ -13,11 +13,12 @@ What it does, all through the public API, Mailpit and the fake robots' /debug en
  3. the courier announces a van, enters three open-shelf parcels (B1, B2, B3) and one locked
     parcel (B4), and confirms the arrival
  4. planning runs by itself, missions are dispatched to the fake robots; nobody comes at B3
-    the first time (one-shot no-show on the robot that carries it), everyone else taps
+    the first two times (one-shot no-shows), everyone else taps
  5. customers get "on its way"; the locked parcel's owner fetches the TR4 code and types it on
     the fake keypad (a wrong code first: the door stays shut)
- 6. parcels end DELIVERED; the B3 parcel FAILED, went back AT_DEPOT, was re-planned and
-    delivered on the second attempt
+ 6. parcels end DELIVERED; the B3 parcel FAILED, went back AT_DEPOT and was re-planned; after
+    its second failure it is held at the depot at the retry limit (D18: admin alert, customer
+    told, not planned), an admin releases it and it is delivered on the third attempt
  7. robots return (and no fake robot ever received a rosbridge op other than a subscription);
     a low battery on an idle robot makes planning record a charging decision
 
@@ -366,7 +367,7 @@ class Scenario:
         orders = [
             Order("B1", dest["B1"], locked=False),
             Order("B2", dest["B2"], locked=False),
-            Order("B3", dest["B3"], locked=False),  # nobody comes the first time
+            Order("B3", dest["B3"], locked=False),  # nobody comes the first two times
             Order("B4", dest["B4"], locked=True),
         ]
         courier = await self.register("courier")
@@ -384,8 +385,13 @@ class Scenario:
             return str(name) if name else None
 
         robot_b3 = await self.until("the B3 parcel assigned to a robot", b3_robot, 120)
-        await self.fake(robot_b3, "POST", "/debug/no_show", params={"destination": b3.destination})
-        self.log(f"B3 parcel on {robot_b3}: its customer will not come the first time")
+        # D18: nobody comes the second time either. B3 is on robot_b3 now, so the other fakes
+        # are armed at once (they do not visit B3 meanwhile); robot_b3 is re-armed by a watcher
+        # as soon as its first visit failed, before planning can offer it again.
+        for name in self.fakes:
+            await self.fake(name, "POST", "/debug/no_show", params={"destination": b3.destination})
+        rearm = asyncio.create_task(self.rearm_no_show(admin, b3, robot_b3))
+        self.log(f"B3 parcel on {robot_b3}: its customer will not come the first two times")
 
         async def all_out() -> bool:
             states = [(await self.admin_parcel(admin, o))["state"] for o in orders]
@@ -427,13 +433,18 @@ class Scenario:
                 raise ScenarioFailed(f"{o.building}: {p['attempts']} attempts, expected 1")
         self.ok("B1, B2 (open shelves) and B4 (TR4 locked) DELIVERED on the first attempt")
 
-        p = await self.until("B3 parcel delivered again", _bind(delivered, b3), 300)
+        await rearm
+        await self.retry_limit(admin, b3)
+        p = await self.until("B3 parcel delivered on the third attempt", _bind(delivered, b3), 300)
         timeline = [t["state"] for t in (await self.mine(b3))["timeline"]]
-        if p["attempts"] != 2 or timeline.count("FAILED") != 1 or timeline[-1] != "DELIVERED":
+        if p["attempts"] != 3 or timeline.count("FAILED") != 2 or timeline[-1] != "DELIVERED":
             raise ScenarioFailed(f"B3: attempts {p['attempts']}, timeline {timeline}")
-        if timeline.count("OUT_FOR_DELIVERY") != 2:
+        if timeline.count("OUT_FOR_DELIVERY") != 3:
             raise ScenarioFailed(f"B3 was not re-planned: {timeline}")
-        self.ok(f"B3 timed out, came back and was re-planned: {' → '.join(timeline)}")
+        alerts = await self.retry_alerts(admin, b3, "resolved")
+        if len(alerts) != 1:
+            raise ScenarioFailed(f"B3 retry-limit alert after release: {alerts}")
+        self.ok(f"B3 released by the admin and delivered: {' → '.join(timeline)}")
 
         await self.check_notifications(orders, b3, code)
         await self.api(
@@ -446,6 +457,65 @@ class Scenario:
         await self.kpis(admin)
         await self.charging_decision(admin)
         return self.passed
+
+    async def retry_alerts(self, admin: Account, o: Order, state: str) -> list[dict[str, Any]]:
+        params = {"parcel_id": o.parcel_id, "code": "retry_limit_reached", "state": state}
+        res = await self.api("GET", "/admin/alerts", admin, params=params)
+        items: list[dict[str, Any]] = res.json()["items"]
+        return items
+
+    async def rearm_no_show(self, admin: Account, b3: Order, robot: str) -> None:
+        """The first B3 attempt ends (FAILED) when its robot is back at the depot; the robot is
+        offered to planning only after PLANNING_IDLE_SETTLE_SECONDS, so this comes first."""
+
+        async def failed_once() -> bool:
+            p = await self.admin_parcel(admin, b3)
+            return bool(p["attempts"] == 1 and p["state"] in ("FAILED", "AT_DEPOT"))
+
+        await self.until("the first B3 attempt failed", failed_once, 400)
+        await self.fake(robot, "POST", "/debug/no_show", params={"destination": b3.destination})
+
+    async def retry_limit(self, admin: Account, b3: Order) -> None:
+        """D18: B3's customer missed the second visit too: the parcel is held for an admin. The
+        no-shows are cleared, then the admin releases it for one more attempt."""
+
+        async def held() -> dict[str, Any] | None:
+            p = await self.admin_parcel(admin, b3)
+            return p if p["on_hold"] else None
+
+        p = await self.until("B3 held at the retry limit", held, 300)
+        for name in self.fakes:
+            await self.fake(name, "DELETE", "/debug/no_show")
+        if (p["state"], p["attempts"]) != ("AT_DEPOT", 2):
+            raise ScenarioFailed(f"B3 held as {p['state']} after {p['attempts']} attempts")
+        alerts = await self.until(
+            "the retry-limit alert", lambda: self.retry_alerts(admin, b3, "open"), 30
+        )
+        assert b3.customer is not None
+        customer = b3.customer
+
+        async def told() -> dict[str, Any] | None:
+            return next(
+                (
+                    n
+                    for n in await self.inbox(customer)
+                    if n["type"] == "parcel_held" and n["payload"]["parcel_id"] == b3.parcel_id
+                ),
+                None,
+            )
+
+        await self.until("B3's customer told about the hold", told, 30)
+        await asyncio.sleep(3)  # planning keeps running: the held parcel stays put
+        p = await self.admin_parcel(admin, b3)
+        if (p["state"], p["on_hold"]) != ("AT_DEPOT", True):
+            raise ScenarioFailed(f"a held parcel moved: {p['state']}, on_hold {p['on_hold']}")
+        self.ok(
+            f"B3 failed twice: held at the depot at the retry limit (alert {alerts[0]['code']}, "
+            "customer told, not re-planned)"
+        )
+        released = (await self.api("POST", f"/admin/parcels/{b3.parcel_id}/release", admin)).json()
+        if released["on_hold"] or released["timeline"][-1]["note"] is None:
+            raise ScenarioFailed(f"release: {released['on_hold']}, {released['timeline'][-1]}")
 
     async def check_on_its_way(self, orders: list[Order]) -> None:
         for o in orders:
@@ -511,7 +581,7 @@ class Scenario:
             types = {n["type"] for n in notes}
             wanted = {"parcel_at_depot", "parcel_on_its_way", "robot_at_stop", "parcel_delivered"}
             if o is b3:
-                wanted.add("parcel_failed")
+                wanted |= {"parcel_failed", "parcel_held"}
             if not wanted <= types:
                 raise ScenarioFailed(f"{o.building}: notifications {sorted(types)}")
             text = " ".join(f"{n['title']} {n['body']} {n['payload']}" for n in notes)
@@ -524,7 +594,9 @@ class Scenario:
             raise ScenarioFailed("no 'on its way' email for the TR4 customer")
         if any(code in m["text"] for m in await self.mail_to(locked.customer.email)):
             raise ScenarioFailed("the TR4 code is in an email")
-        self.ok("inbox + email: at depot, on its way, at stop, delivered (B3 failed once); no code")
+        self.ok(
+            "inbox + email: at depot, on its way, at stop, delivered (B3: failed, held); no code"
+        )
 
     async def robots_back(self, admin: Account) -> None:
         async def back() -> bool:
