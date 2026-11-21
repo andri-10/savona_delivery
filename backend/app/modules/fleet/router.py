@@ -28,6 +28,7 @@ from app.modules.fleet.schemas import (
     RobotHoldIn,
     RobotOut,
     RobotStopOut,
+    RobotUpdateIn,
     SayIn,
     TelemetryOut,
 )
@@ -60,6 +61,25 @@ async def list_robots(page: PageDep, session: SessionDep) -> Page[RobotOut]:
     openapi_extra=reqs("AD-3", "AD-4"),
 )
 async def get_robot(robot_id: UUID, session: SessionDep) -> RobotDetailOut:
+    return await views.robot_detail(session, robot_id)
+
+
+@robots_router.patch(
+    "/{robot_id}",
+    response_model=RobotDetailOut,
+    responses=error_responses(404, 409),
+    summary="Set the robot's return point and/or charger (no robot command)",
+    description="Only these two settings; each must be an existing destination that is not "
+    "stale (e.g. from the real map after `POST /admin/destinations/sync`), and not the same "
+    "one for both (422 `same_destination`). 409 `robot_busy` while the robot has an open "
+    "mission, drives or is charging. Used from the next mission and telemetry poll on; "
+    "recorded as a `RobotDestinationsChanged` event (who, before, after).",
+    openapi_extra=reqs("AD-4", added="Real robots: return point and charger from the real map"),
+)
+async def update_robot(
+    robot_id: UUID, body: RobotUpdateIn, session: SessionDep, admin: AdminDep
+) -> RobotDetailOut:
+    await actions.update_destinations(session, robot_id, body, admin.id)
     return await views.robot_detail(session, robot_id)
 
 
@@ -124,13 +144,14 @@ async def charge_robot(robot_id: UUID, session: SessionDep, admin: AdminDep) -> 
     responses=error_responses(404, 409),
     summary="Send an idle robot back to its return point (moves the robot)",
     description="Plans a `parking` mission to the robot's return point (depot), e.g. after "
-    "charging (once it reports IDLE at its charger) or after a stop left it on campus. Same "
-    "rules as Charge: one open mission per "
-    "robot, validated by the dispatcher against the robot's live status (battery for the trip "
-    "included) and sent once with `execute_mission`; never retried. 409 `robot_busy` / "
-    "`robot_offline` / `robot_unhealthy` / `robot_on_hold` (release it first) / "
-    "`no_return_destination` / `robot_at_home`; 409 `not_supported` on real robots until B3 is "
-    "resolved (`TACTILE_CHARGE_VIA_PARKING`).",
+    "charging (once it reports IDLE at its charger) or after a stop left it on campus. Unlike "
+    "Charge it accepts a robot **on hold** (the usual case after a stop): the robot stays on "
+    "hold when it arrives, so planning still waits for the admin's release. One open mission "
+    "per robot, validated by the dispatcher against the robot's live status (battery for the "
+    "trip included) and sent once with `execute_mission`; never retried. 409 `robot_busy` / "
+    "`robot_offline` / `robot_unhealthy` / `no_return_destination` / `robot_at_home` / "
+    "`robot_loaded` (held because a loaded trip was never sent: unload and release first); 409 "
+    "`not_supported` on real robots until B3 is resolved (`TACTILE_CHARGE_VIA_PARKING`).",
     openapi_extra=reqs("AD-3", "AD-4", added="Admin send-home action (P6)"),
 )
 async def send_robot_home(robot_id: UUID, session: SessionDep, admin: AdminDep) -> RobotActionOut:

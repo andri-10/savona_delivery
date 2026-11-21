@@ -163,6 +163,27 @@ export const adminHandlers = [
     const r = robotDetail(params.robot_id);
     return r ? response(200).json(r) : response(404).json(notFound("Robot"));
   }),
+  // Return point / charger only (real map after the destination sync); 409 while it drives.
+  http.patch("/api/v1/admin/robots/{robot_id}", async ({ params, request, response }) => {
+    const r = robotDetail(params.robot_id);
+    if (!r) return response(404).json(notFound("Robot"));
+    if (r.current_mission_id !== null || ["DELIVERING", "RETURNING", "GOING_TO_CHARGE"].includes(r.state)) {
+      return response(409).json({ code: "robot_busy", message: `${r.name} has an open mission`, details: null });
+    }
+    const body = (await request.json()) as Schemas["RobotUpdateIn"];
+    const name = (id: string | null | undefined) => destinations.find((d) => d.id === id && !d.stale)?.name;
+    for (const id of [body.return_destination_id, body.charging_destination_id]) {
+      if (id && !name(id)) {
+        return response(422).json({ code: "unknown_destination", message: "Unknown or stale destination", details: { destination_id: id } });
+      }
+    }
+    return response(200).json({
+      ...r,
+      return_destination_name: name(body.return_destination_id) ?? r.return_destination_name,
+      charging_destination_name:
+        "charging_destination_id" in body ? (name(body.charging_destination_id) ?? null) : r.charging_destination_name,
+    });
+  }),
   http.get("/api/v1/admin/robots/{robot_id}/telemetry", ({ params, response }) =>
     robots.some((r) => r.id === params.robot_id)
       ? response(200).json(telemetry(params.robot_id))

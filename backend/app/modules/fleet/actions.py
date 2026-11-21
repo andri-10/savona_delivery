@@ -20,7 +20,11 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.modules.fleet import repository as repo
 from app.modules.fleet import service
-from app.modules.fleet.events import MissionAborted, ParcelsBackAtDepot
+from app.modules.fleet.events import (
+    MissionAborted,
+    ParcelsBackAtDepot,
+    RobotDestinationsChanged,
+)
 from app.modules.fleet.models import Mission, Robot
 from app.modules.fleet.schemas import (
     AbortReason,
@@ -30,6 +34,7 @@ from app.modules.fleet.schemas import (
     RobotActionOut,
     RobotState,
     RobotStopOut,
+    RobotUpdateIn,
 )
 from app.modules.fleet.views import robot_not_found
 from app.modules.parcels import service as parcels_service
@@ -96,6 +101,9 @@ async def say(
     return RobotActionOut(robot_id=robot_id, action="say", accepted_at=clock.now())
 
 
+LOADED_NOT_SENT = "loaded, not sent"  # hold reason set by telemetry.release_stale_planned
+
+
 def _refuse(code: str, message: str) -> AppError:
     return AppError(code, message, 409)
 
@@ -105,7 +113,7 @@ async def charge_robot(
 ) -> RobotActionOut:
     """Plan a parking mission to the robot's charger. The dispatcher validates it against the
     robot's live status and sends it once through `RobotGateway.go_charge`."""
-    robot = await _idle_robot_for_parking(session, robot_id)
+    robot = await _idle_robot_for_parking(session, robot_id, allow_held=False)
     if robot.charging_destination_id is None:
         raise _refuse("no_charging_destination", "The robot has no charging destination")
     mission = await service.plan_mission(
@@ -123,8 +131,15 @@ async def send_home(
 ) -> RobotActionOut:
     """Plan a parking mission to the robot's return point (e.g. after charging, or after an
     admin stop left it on campus). The dispatcher validates it (battery included) and sends it
-    once with `execute_mission`; nothing is sent from here."""
-    robot = await _idle_robot_for_parking(session, robot_id)
+    once with `execute_mission`; nothing is sent from here. Allowed for a held robot (the usual
+    case after a stop); it stays on hold at home, so planning still needs the admin's release."""
+    robot = await _idle_robot_for_parking(session, robot_id, allow_held=True)
+    if robot.on_hold and (robot.hold_reason or "").startswith(LOADED_NOT_SENT):
+        raise _refuse(
+            "robot_loaded",
+            "The robot may still carry parcels of a trip that was never sent: unload it and "
+            "release it first",
+        )
     if robot.return_destination_id is None:
         raise _refuse("no_return_destination", "The robot has no return destination")
     home = await repo.get_destination(session, robot.return_destination_id)
@@ -146,16 +161,19 @@ async def send_home(
     return RobotActionOut(robot_id=robot_id, action="home", accepted_at=clock.now())
 
 
-async def _idle_robot_for_parking(session: AsyncSession, robot_id: uuid.UUID) -> Robot:
+async def _idle_robot_for_parking(
+    session: AsyncSession, robot_id: uuid.UUID, *, allow_held: bool
+) -> Robot:
     """The checks charge and send-home share, under the robot's row lock (the "one open
-    mission per robot" index makes a double click a 409 too)."""
+    mission per robot" index makes a double click a 409 too). Only send-home accepts a held
+    robot."""
     if not Limits.from_settings(get_settings()).charge_via_parking:
         # TODO(B3): unknown whether a parking mission docks/undocks a real robot.
         raise _refuse("not_supported", "Parking missions on real robots need blocker B3 answered")
     robot = await repo.lock_robot(session, robot_id)
     if robot is None:
         raise robot_not_found()
-    if robot.on_hold:
+    if robot.on_hold and not allow_held:
         raise _refuse("robot_on_hold", "The robot is on hold until an admin releases it")
     if robot.state is RobotState.OFFLINE:
         raise _refuse("robot_offline", "The robot is offline")
@@ -164,6 +182,88 @@ async def _idle_robot_for_parking(session: AsyncSession, robot_id: uuid.UUID) ->
     if robot.state is not RobotState.IDLE or await repo.open_mission_id(session, robot.id):
         raise _refuse("robot_busy", "The robot has a mission or is charging")
     return robot
+
+
+# ---------- robot settings (records only) ----------
+
+
+async def update_destinations(
+    session: AsyncSession, robot_id: uuid.UUID, body: RobotUpdateIn, admin_id: uuid.UUID
+) -> None:
+    """Point the robot at another return point and/or charger (e.g. the real map's after the
+    destination sync). Never while a mission is open or the robot drives: a mission's last
+    destination and the "back home" check use them. Takes effect on the next telemetry poll
+    and mission (RobotRef and validation read them from the database every time)."""
+    robot = await repo.lock_robot(session, robot_id)
+    if robot is None:
+        raise robot_not_found()
+    if (
+        await repo.open_mission_id(session, robot.id)
+        or robot.state in ROBOT_DRIVING
+        or robot.state is RobotState.CHARGING  # docked at the current charger
+    ):
+        raise _refuse("robot_busy", "The robot has an open mission, is driving or charging")
+    fields = body.model_fields_set
+    new_return = body.return_destination_id if "return_destination_id" in fields else None
+    new_charger = body.charging_destination_id
+    for destination_id in (new_return, new_charger):
+        if destination_id is not None:
+            await _usable_destination(session, destination_id)
+    after_return = new_return if new_return is not None else robot.return_destination_id
+    after_charger = (
+        new_charger if "charging_destination_id" in fields else robot.charging_destination_id
+    )
+    if after_charger is not None and after_charger == after_return:
+        raise AppError(
+            "same_destination",
+            "The return point and the charger must be different destinations",
+            422,
+        )
+    before = (robot.return_destination_id, robot.charging_destination_id)
+    if new_return is not None:
+        robot.return_destination_id = new_return
+    if "charging_destination_id" in fields:
+        robot.charging_destination_id = new_charger
+    if (robot.return_destination_id, robot.charging_destination_id) == before:
+        return
+    outbox.add(
+        session,
+        RobotDestinationsChanged(
+            robot_id=robot.id,
+            admin_id=admin_id,
+            return_destination_id=robot.return_destination_id,
+            charging_destination_id=robot.charging_destination_id,
+            previous_return_destination_id=before[0],
+            previous_charging_destination_id=before[1],
+        ),
+    )
+    logger.warning(
+        "Admin %s changed robot %s destinations: return %s -> %s, charger %s -> %s",
+        admin_id,
+        robot.name,
+        before[0],
+        robot.return_destination_id,
+        before[1],
+        robot.charging_destination_id,
+    )
+
+
+async def _usable_destination(session: AsyncSession, destination_id: uuid.UUID) -> None:
+    destination = await repo.get_destination(session, destination_id)
+    if destination is None:
+        raise AppError(
+            "unknown_destination",
+            "This robot destination does not exist",
+            422,
+            {"destination_id": str(destination_id)},
+        )
+    if destination.stale:
+        raise AppError(
+            "destination_stale",
+            "This robot destination is no longer on the Tactile cloud map",
+            422,
+            {"destination_id": str(destination_id)},
+        )
 
 
 # ---------- mission recovery (records only) ----------

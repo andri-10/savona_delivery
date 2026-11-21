@@ -127,6 +127,21 @@ speed history.
 > - `GET /api/v1/admin/robots/{robot_id}/telemetry?from=&to=` (default: last hour; at most 7
 >   days; times with a UTC offset, else 422 `invalid_datetime`).
 
+### Return point and charger
+
+Each robot has a **return point** (the depot spot where every trip ends) and, usually, a
+**charging base**. The seed sets them from the fleet file; with the real robots, set them to the
+real map's destinations after the map sync. Only these two settings can be changed here, only
+while the robot has no open trip and is neither driving nor charging, and only to destinations
+that exist, are not stale and are not the same one for both. The change counts from the next
+trip and the next status reading; it is recorded
+(who, before, after).
+
+> **API flow:** `PATCH /api/v1/admin/robots/{robot_id}` `{return_destination_id?,
+> charging_destination_id?}` (`charging_destination_id: null` removes the charger; the return
+> point cannot be removed) → 200 robot detail. 409 `robot_busy`; 422 `unknown_destination`,
+> `destination_stale`, `same_destination`, or any other field.
+
 ### Robot actions
 
 | Action | What happens | Moves the robot |
@@ -134,13 +149,15 @@ speed history.
 | **Stop** | Sends `stop_mission` to the robot right away, whatever the app's records say. The trip ends as "stopped by admin"; its parcels go back to the depot later; the robot is put **on hold**. | Stops it |
 | **Say** | The robot speaks a short text (up to 200 characters). | No |
 | **Charge** | Plans a trip to the robot's charging base; the worker checks it and sends it once. When charged, the planner sends the robot back home. | Yes |
-| **Send home** | Plans a trip back to the robot's return point (the depot), e.g. after a stop left it on campus. | Yes |
+| **Send home** | Plans a trip back to the robot's return point (the depot), e.g. after a stop left it on campus. Works for a robot **on hold**; it stays on hold at the depot until you release it. | Yes |
 | **Hold** | Takes the robot out of planning (with a reason). No command to the robot. | No |
 | **Release** | Puts a held robot back into planning, after you checked it. A planning run follows. | Not itself, but the planner may give it a trip |
 
 Charge and Send home are refused (409) when the robot is busy (`robot_busy`), offline
-(`robot_offline`), reports a problem (`robot_unhealthy`) or is on hold (`robot_on_hold`:
-release it first), or has no charging / return destination. Send home also says
+(`robot_offline`), reports a problem (`robot_unhealthy`), or has no charging / return
+destination. Charge also refuses a robot on hold (`robot_on_hold`: release it first); Send home
+does not, except a robot held as "loaded, not sent" (`robot_loaded`): unload it and release it
+first. Send home also says
 `robot_at_home`. A double click is refused too (one open mission per robot).
 
 > **Note (B3):** on real robots Charge and Send home answer 409 `not_supported` until Tactile
@@ -246,7 +263,11 @@ What you do:
 
 Some alerts resolve themselves: the retry-limit alert when you release or close the parcel, a
 parcel's alerts when it is closed, a robot's `mission_stuck` alert when you resolve its
-mission. `robot_offline` and `robot_error` stay until you resolve them.
+mission. A robot's `robot_offline` and `robot_error` alerts resolve themselves once it has been
+online and healthy for a minute without a break (`TELEMETRY_ALERT_CLEAR_SECONDS`, counted from
+its readings only: a missed answer or a gap starts over). A robot that drops out again within
+the minute keeps its alert (its count goes up); one that drops out after it was resolved gets a
+new alert. Each alert shows who resolved it: `admin` or `system`.
 
 With **email notifications** on in your profile, you also get an email when an alert is
 raised or reopened (not for repeats of an alert that is still open). The email names the robot

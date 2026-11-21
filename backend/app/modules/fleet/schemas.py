@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class RobotModel(StrEnum):
@@ -272,3 +272,25 @@ class MapConfigOut(BaseModel):
     scale_px_per_m: float
     origin_px: tuple[float, float] = Field(description="Pixel of the map-frame origin (0, 0)")
     rotation_deg: float
+
+
+class RobotUpdateIn(BaseModel):
+    """Where the robot goes home and where it charges: nothing else that changes how it drives.
+    Each field is optional; `charging_destination_id: null` removes the charger."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    return_destination_id: UUID | None = Field(
+        None, description="Its depot / return point: the last destination of every mission"
+    )
+    charging_destination_id: UUID | None = Field(
+        None, description="Its charging base (parking missions to charge, B3); null = none"
+    )
+
+    @model_validator(mode="after")
+    def _return_point_cannot_be_removed(self) -> "RobotUpdateIn":
+        if "return_destination_id" in self.model_fields_set and self.return_destination_id is None:
+            raise ValueError("return_destination_id cannot be null: every robot needs one")
+        if not self.model_fields_set:
+            raise ValueError("nothing to change")
+        return self

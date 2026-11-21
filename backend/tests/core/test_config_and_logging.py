@@ -208,3 +208,96 @@ def test_development_keeps_its_defaults() -> None:
 def test_one_smtp_tls_mode_at_a_time() -> None:
     with pytest.raises(ValidationError, match="not both"):
         Settings(_env_file=None, smtp_tls=True, smtp_starttls=True)
+
+
+# ---------- secrets that are not settings (P6C) ----------
+
+
+@pytest.fixture
+def fresh_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    from collections import OrderedDict
+
+    from app.core import logging as app_logging
+
+    monkeypatch.setattr(app_logging, "_registered", OrderedDict())
+    monkeypatch.setattr(app_logging, "_by_length", ())
+
+
+def _line(message: str, secrets: list[str] | None = None) -> str:
+    record = logging.LogRecord("x", logging.INFO, __file__, 1, message, None, None)
+    return _format(record, secrets or [])
+
+
+def test_registered_secrets_are_masked_longest_first(fresh_registry: None) -> None:
+    from app.core.logging import register_secret
+
+    register_secret("10.20.30.40")
+    register_secret("10.20.30.40:18080")
+    register_secret("12345")  # too short to mask safely
+    register_secret(None)
+
+    url = _line("GET http://10.20.30.40:18080/status timed out")
+    assert url == "GET http://***/status timed out"
+    assert _line("robot at 10.20.30.40 says 12345") == "robot at *** says 12345"
+
+
+def test_the_registry_is_bounded(fresh_registry: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core import logging as app_logging
+
+    monkeypatch.setattr(app_logging, "_MAX_REGISTERED", 3)
+    for value in ("code-0001", "code-0002", "code-0003", "code-0004"):
+        app_logging.register_secret(value)
+
+    assert app_logging.registered_secrets() == ["code-0002", "code-0003", "code-0004"]
+
+
+def test_robot_and_planner_tokens_from_settings_are_masked() -> None:
+    settings = Settings(
+        _env_file=None,
+        tactile_token_tr3_1=SecretStr("cloud-token-abcdef123"),
+        planner_token=SecretStr("planner-token-xyz789"),
+    )
+    message = (
+        "GET https://cloud.tactilerobots.com/items/Destination?access_token=cloud-token-abcdef123"
+        " failed; planner said Bearer planner-token-xyz789"
+    )
+
+    text = _line(message, settings.secret_values())
+
+    assert "cloud-token-abcdef123" not in text and "planner-token-xyz789" not in text
+
+
+async def test_real_robots_addresses_and_namespaces_are_masked(
+    fresh_registry: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.modules.fleet import service as fleet_service
+    from app.modules.fleet.models import Robot
+
+    lan = Settings(
+        _env_file=None,
+        robot_mode="lan",
+        jwt_secret=SecretStr("j" * 64),
+        fernet_key=SecretStr(Fernet.generate_key().decode()),
+    )
+    monkeypatch.setattr(fleet_service, "get_settings", lambda: lan)
+    robot = Robot(name="tr3-1", base_url="http://192.168.40.17:18080", namespace="tr3_campus")
+
+    fleet_service._register_robot_secrets(robot)
+
+    text = _line("tr3-1 (192.168.40.17:18080, ns tr3_campus) did not answer")
+    assert text == "tr3-1 (***, ns ***) did not answer"
+
+
+def test_fake_robot_host_names_stay_readable(
+    fresh_registry: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.logging import registered_secrets
+    from app.modules.fleet import service as fleet_service
+    from app.modules.fleet.models import Robot
+
+    monkeypatch.setattr(fleet_service, "get_settings", lambda: Settings(_env_file=None))
+    fleet_service._register_robot_secrets(
+        Robot(name="tr3-1", base_url="http://fake-robot-1:18080", namespace="tr3_1")
+    )
+
+    assert registered_secrets() == []

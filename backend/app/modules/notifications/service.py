@@ -217,6 +217,9 @@ def alert_out(a: Alert) -> AlertOut:
         last_at=a.last_at,
         acknowledged_at=a.acknowledged_at,
         resolved_at=a.resolved_at,
+        resolved_by=None
+        if a.state is not AlertState.resolved
+        else ("admin" if a.resolved_by is not None else "system"),
     )
 
 

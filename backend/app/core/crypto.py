@@ -14,6 +14,7 @@ from functools import lru_cache
 from cryptography.fernet import Fernet, InvalidToken
 
 from app.core.config import get_settings
+from app.core.logging import register_secret
 
 logger = logging.getLogger("app.crypto")
 
@@ -34,15 +35,18 @@ def _key() -> bytes:
 
 
 def encrypt(value: str) -> str:
+    register_secret(value)  # whatever we encrypt (TR4 codes) never shows up in a log line
     return Fernet(_key()).encrypt(value.encode()).decode()
 
 
 def decrypt(token: str) -> str | None:
     """None when the token was made with another key (rotated FERNET_KEY) or is damaged."""
     try:
-        return Fernet(_key()).decrypt(token.encode()).decode()
+        value = Fernet(_key()).decrypt(token.encode()).decode()
     except InvalidToken:
         return None
+    register_secret(value)  # also after a restart, when the code was encrypted by another run
+    return value
 
 
 def keyed_hash(value: str) -> str:

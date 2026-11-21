@@ -779,11 +779,13 @@ async def test_finished_missions_are_not_watched(
     assert await run.telemetry.watch_stuck_missions() == 0
 
 
+@pytest.mark.parametrize("held", [False, True])
 async def test_a_parking_trip_records_its_arrival_and_has_no_stop_outcome(
     db_session: AsyncSession,
     worker_sessions: SessionFactory,
     telemetry: Telemetry,
     clock: FixedClock,
+    held: bool,
 ) -> None:
     """P5B note: the destination of a parking mission is not a delivery stop (nothing is
     handed over), so it gets an arrival time and no PENDING outcome."""
@@ -793,6 +795,8 @@ async def test_a_parking_trip_records_its_arrival_and_has_no_stop_outcome(
     from tests.factories import make_robot
 
     robot = await make_robot(db_session)
+    robot.on_hold = held  # P6C: an admin's send-home also takes a held robot home
+    await db_session.commit()
     robot_id = robot.id
     home = await db_session.get(RobotDestination, robot.return_destination_id)
     assert home is not None
@@ -824,3 +828,7 @@ async def test_a_parking_trip_records_its_arrival_and_has_no_stop_outcome(
     (stop,) = detail.stops
     assert stop.arrived_at == clock.now()
     assert stop.outcome is None
+    db_session.expire_all()
+    at_home = await db_session.get(Robot, robot_id)
+    # Still held: planning waits for the admin's release.
+    assert at_home is not None and at_home.on_hold is held

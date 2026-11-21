@@ -49,6 +49,7 @@ from app.modules.fleet.events import (
     RobotLeftStop,
     RobotMoved,
     RobotOffline,
+    RobotRecovered,
 )
 from app.modules.fleet.interpret import (
     Aborted,
@@ -127,6 +128,7 @@ class Telemetry:
     # loading step: fake robots).
     loading_timeout_s: float | None = None
     stuck_s: float = 900
+    alert_clear_s: float = 60  # healthy this long without a break: offline/error alerts resolve
     ros: RosbridgeHub | None = None  # rosbridge evidence (lan/fake robots), else polling only
     _memory: dict[uuid.UUID, _Memory] = field(default_factory=dict)
 
@@ -278,6 +280,7 @@ class Telemetry:
             robot = await repo.lock_robot(session, robot_id)
             if robot is None:
                 return None
+            seen_before = robot.last_seen_at
             stops = await repo.stops_of(session, mission.id) if mission else []
             prev = await self._robot_view(session, robot)
             view = await self._mission_view(session, mission, stops) if mission else None
@@ -289,6 +292,7 @@ class Telemetry:
             speed = ros.speed_mps if ros else None
             moved = self._update_robot(robot, status, result, started or at, speed)
             service.set_robot_state(session, robot, result.robot_state, at, observed=True)
+            self._track_recovery(session, robot, status, at, seen_before)
             self._sample(session, robot, status, at)
             if moved:
                 outbox.add(session, RobotMoved(robot_id=robot.id))
@@ -463,6 +467,39 @@ class Telemetry:
         if mission.state is MissionState.DISPATCHED:
             service.set_mission_state(mission, MissionState.IN_PROGRESS)
             outbox.add(session, MissionConfirmed(mission_id=mission.id, robot_id=mission.robot_id))
+
+    def _track_recovery(
+        self,
+        session: AsyncSession,
+        robot: Robot,
+        status: RobotStatus | None,
+        at: datetime,
+        seen_before: datetime | None,
+    ) -> None:
+        """Announce once that the robot has been online and healthy for `alert_clear_s` without
+        a break, counting observed time only: going OFFLINE or ERROR, a missed or incomplete
+        answer, or a gap longer than the offline threshold (e.g. a worker restart) starts over."""
+        gap = (
+            seen_before is not None
+            and (at - seen_before).total_seconds() > self.rules.offline_after_s
+        )
+        if (
+            robot.state in (RobotState.OFFLINE, RobotState.ERROR)
+            or status is None
+            or status.missing_safety_fields
+            or gap
+        ):
+            robot.healthy_since, robot.recovery_reported = None, False
+            return
+        if robot.healthy_since is None:
+            robot.healthy_since = at
+        if not robot.recovery_reported and (
+            (at - robot.healthy_since).total_seconds() >= self.alert_clear_s
+        ):
+            robot.recovery_reported = True
+            outbox.add(
+                session, RobotRecovered(robot_id=robot.id, healthy_since=robot.healthy_since)
+            )
 
     def _update_robot(
         self,

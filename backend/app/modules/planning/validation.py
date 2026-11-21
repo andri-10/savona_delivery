@@ -74,6 +74,9 @@ class MissionPlan:
     stops: Sequence[StopFacts]  # in order; for delivery the return point is the last one
     loop_mission: bool = False
     has_access_code: bool = False
+    # An admin's send-home (a parking mission no planning run made): it may take a robot that
+    # is on hold back to its own return point, and nowhere else. The robot stays on hold.
+    sent_home_by_admin: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,7 +124,15 @@ def validate_mission(
     robot: RobotFacts, status: RobotStatus | None, plan: MissionPlan, limits: Limits
 ) -> list[Problem]:
     problems: list[Problem] = []
-    _check_robot(robot, status, problems)
+    home_for_a_held_robot = (
+        plan.sent_home_by_admin
+        and plan.mission_type == "parking"
+        and len(plan.stops) == 1
+        and robot.return_destination is not None
+        and robot.return_destination != robot.charging_destination  # never a charge trip
+        and plan.stops[0].destination.name == robot.return_destination
+    )
+    _check_robot(robot, status, problems, hold_allowed=home_for_a_held_robot)
     if plan.loop_mission:
         problems.append(Problem("loop_mission", "loop_mission must be false"))
     if not plan.stops:
@@ -160,10 +171,12 @@ def payload_destinations(plan: MissionPlan) -> list[Destination]:
 # ---------- rules ----------
 
 
-def _check_robot(robot: RobotFacts, status: RobotStatus | None, out: list[Problem]) -> None:
+def _check_robot(
+    robot: RobotFacts, status: RobotStatus | None, out: list[Problem], *, hold_allowed: bool
+) -> None:
     if robot.state is not RobotState.IDLE:
         out.append(Problem("robot_not_idle", f"The robot is {robot.state.value}, not IDLE"))
-    if robot.on_hold:
+    if robot.on_hold and not hold_allowed:
         out.append(Problem("robot_on_hold", "The robot is on hold until an admin releases it"))
     if status is None:
         out.append(Problem("robot_offline", "No fresh status from the robot"))

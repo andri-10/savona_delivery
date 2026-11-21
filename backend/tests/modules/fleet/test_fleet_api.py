@@ -271,7 +271,6 @@ async def test_charge_plans_one_parking_mission_that_dispatch_sends_through_go_c
         (RobotState.ERROR, False, "robot_unhealthy"),
         (RobotState.CHARGING, False, "robot_busy"),
         (RobotState.DELIVERING, False, "robot_busy"),
-        (RobotState.IDLE, True, "robot_on_hold"),
     ],
 )
 @pytest.mark.parametrize("action", ["charge", "home"])
@@ -293,6 +292,68 @@ async def test_charge_and_home_refuse_robots_that_cannot_go(
     res = await client.post(f"{ROBOTS}/{robot.id}/{action}", headers=admin)
 
     assert res.status_code == 409 and res.json()["code"] == code
+    assert gateway.sent == []
+
+
+async def test_charge_refuses_a_held_robot_but_send_home_takes_it_home_still_held(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    admin: dict[str, str],
+    gateway: StopRecorder,
+    dispatcher: Dispatcher,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P6C: after an admin stop the robot is held somewhere on campus; the admin sends it home
+    without releasing it, so planning still cannot give it a trip."""
+    from app.modules.fleet import handlers as fleet_handlers
+    from app.modules.fleet.models import Robot
+
+    monkeypatch.setattr(fleet_handlers, "gateway_provider", lambda: gateway)
+    robot = await make_robot(db_session)
+    robot.on_hold, robot.hold_reason = True, "stopped_by_admin"
+    robot.x, robot.y = 50.0, 50.0  # left on campus by the stop
+    await db_session.commit()
+    robot_id, robot_name = robot.id, robot.name
+
+    charge = await client.post(f"{ROBOTS}/{robot_id}/charge", headers=admin)
+    home = await client.post(f"{ROBOTS}/{robot_id}/home", headers=admin)
+
+    assert (charge.status_code, charge.json()["code"]) == (409, "robot_on_hold")
+    assert home.status_code == 202
+    await drain(dispatcher)
+    assert [(name, kind) for name, _, kind, _ in gateway.sent] == [(robot_name, "parking")]
+    db_session.expire_all()
+    held = await db_session.get(Robot, robot_id)
+    assert held is not None and held.on_hold and held.hold_reason == "stopped_by_admin"
+
+
+async def test_send_home_refuses_a_robot_that_may_still_carry_unsent_parcels(
+    client: AsyncClient, db_session: AsyncSession, admin: dict[str, str], gateway: StopRecorder
+) -> None:
+    robot = await make_robot(db_session)
+    robot.on_hold, robot.hold_reason = True, "loaded, not sent: unload"
+    robot.x, robot.y = 50.0, 50.0
+    await db_session.commit()
+
+    res = await client.post(f"{ROBOTS}/{robot.id}/home", headers=admin)
+
+    assert (res.status_code, res.json()["code"]) == (409, "robot_loaded")
+    assert gateway.sent == []
+
+
+async def test_send_home_of_a_held_robot_still_needs_a_healthy_idle_robot(
+    client: AsyncClient, db_session: AsyncSession, admin: dict[str, str], gateway: StopRecorder
+) -> None:
+    for state, code in (
+        (RobotState.ERROR, "robot_unhealthy"),
+        (RobotState.OFFLINE, "robot_offline"),
+    ):
+        robot = await make_robot(db_session, state=state)
+        robot.on_hold = True
+        robot.x, robot.y = 50.0, 50.0
+        await db_session.commit()
+        res = await client.post(f"{ROBOTS}/{robot.id}/home", headers=admin)
+        assert (res.status_code, res.json()["code"]) == (409, code)
     assert gateway.sent == []
 
 

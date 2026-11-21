@@ -28,6 +28,7 @@ from app.modules.fleet.events import (
     RobotArrivedAtStop,
     RobotError,
     RobotOffline,
+    RobotRecovered,
 )
 from app.modules.fleet.schemas import Shelf
 from app.modules.identity import service as identity_service
@@ -435,6 +436,17 @@ async def alert_dispatch_failed(
 ) -> None:
     await service.raise_alert(
         session, AlertCode.dispatch_failed, robot_id=event.robot_id, mission_id=event.mission_id
+    )
+
+
+@handles(RobotRecovered)
+async def resolve_alerts_of_a_recovered_robot(
+    session: AsyncSession, event: RobotRecovered, ctx: HandlerContext
+) -> None:
+    """Online and healthy for TELEMETRY_ALERT_CLEAR_SECONDS: its offline/error alerts are over
+    (resolved by the system; the admin stream gets `alert.updated`). Mission alerts stay."""
+    await service.resolve_for_robot(
+        session, event.robot_id, [AlertCode.robot_offline, AlertCode.robot_error]
     )
 
 

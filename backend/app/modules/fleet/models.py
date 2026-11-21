@@ -120,6 +120,9 @@ class Robot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     on_hold: Mapped[bool] = mapped_column(default=False, server_default="false")
     hold_reason: Mapped[str | None] = mapped_column(String(40))
     last_healthy_at: Mapped[datetime | None]  # give-up clock for OFFLINE/ERROR missions
+    # Neither OFFLINE nor ERROR since (None while it is): clears its alerts once long enough.
+    healthy_since: Mapped[datetime | None]
+    recovery_reported: Mapped[bool] = mapped_column(default=False, server_default="false")
 
 
 class RobotSample(Base):

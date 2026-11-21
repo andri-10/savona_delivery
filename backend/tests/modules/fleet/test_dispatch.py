@@ -353,6 +353,53 @@ async def test_a_held_robot_gets_no_mission(
     assert gw.sent == []
 
 
+@pytest.mark.parametrize("made_by", ["planning", "admin charge", "charger at the return point"])
+async def test_a_held_robot_gets_no_parking_mission_but_the_admins_trip_home(
+    db_session: AsyncSession, worker_sessions: SessionFactory, clock: FixedClock, made_by: str
+) -> None:
+    """Only an admin's send-home (no planning run, to its own return point) passes a hold."""
+    from app.modules.fleet import service as fleet_service
+    from app.modules.planning.models import PlanningRun
+    from app.modules.planning.schemas import PlanningRunStatus, PlanningTrigger
+
+    robot = await make_robot(db_session)
+    robot.on_hold = True
+    robot.x, robot.y = 50.0, 50.0
+    await db_session.commit()
+    if made_by == "planning":
+        run = PlanningRun(
+            status=PlanningRunStatus.SUCCEEDED,
+            trigger_event=PlanningTrigger.RobotIdle,
+            coalesced_triggers=1,
+            planner="reference",
+            started_at=clock.now(),
+        )
+        db_session.add(run)
+        await db_session.flush()
+        target, run_id = robot.return_destination_id, run.id
+    elif made_by == "admin charge":
+        target, run_id = robot.charging_destination_id, None
+    else:  # e.g. robots.yaml naming one spot twice: a trip "home" is then a charge trip
+        robot.charging_destination_id = robot.return_destination_id
+        await db_session.commit()
+        target, run_id = robot.return_destination_id, None
+    assert target is not None
+    mission = await fleet_service.plan_mission(
+        db_session,
+        robot,
+        MissionType.parking,
+        [fleet_service.PlannedStop(target, None, [])],
+        planning_run_id=run_id,
+    )
+    await db_session.commit()
+    gw = FakeGateway()
+
+    result = await dispatch_mission(worker_sessions, gw, mission.id, LIMITS)
+
+    assert "robot_on_hold" in {p.code for p in result.problems}
+    assert gw.sent == []
+
+
 async def test_with_real_robots_a_delivery_waits_for_the_loading_confirmation_b10(
     client: AsyncClient, db_session: AsyncSession, worker_sessions: SessionFactory
 ) -> None:
