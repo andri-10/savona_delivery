@@ -83,12 +83,20 @@ class CourierProfileOut(BaseModel):
     company_name: str
 
 
+NOTIFY_EMAIL_DOC = (
+    "Also send notifications by email (off by default). Customers: every inbox notification "
+    "(parcel at the depot, removed, on its way, robot at the stop, delivered, failed, held, "
+    "closed). Admins: each new or reopened admin alert. Couriers: none yet. Never the TR4 "
+    "door code: it is only shown by GET /customer/parcels/{id}/access-code."
+)
+
+
 class MeOut(BaseModel):
     id: UUID
     email: EmailStr
     role: Role
     email_verified: bool
-    notify_email: bool = Field(description="Also send notifications by email")
+    notify_email: bool = Field(description=NOTIFY_EMAIL_DOC)
     customer: CustomerProfileOut | None = None
     courier: CourierProfileOut | None = None
     created_at: datetime
@@ -99,7 +107,7 @@ class MeUpdateIn(BaseModel):
     phone: str | None = Field(None, max_length=30)
     building_id: UUID | None = Field(None, description="Customers only")
     company_name: str | None = Field(None, max_length=100, description="Couriers only")
-    notify_email: bool | None = None
+    notify_email: bool | None = Field(None, description=NOTIFY_EMAIL_DOC)
 
 
 class StreamTokenOut(BaseModel):

@@ -1,7 +1,8 @@
 name: savona-delivery
 
-# Infra only:   docker compose up -d db mailpit fake-robot-1 fake-robot-2 fake-robot-3
+# Development. Infra only:   docker compose up -d db mailpit fake-robot-1 fake-robot-2 fake-robot-3
 # Whole stack:  docker compose up --build   (web UI on http://localhost:8080)
+# Production (no Mailpit, no planner-mock, nothing published but nginx): docker-compose.prod.yml
 
 x-backend: &backend
   build: ./backend
@@ -47,7 +48,7 @@ x-fake-robot: &fake-robot
 
 services:
   db:
-    image: postgres:16
+    image: postgres:16.15-trixie@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-savona}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-savona}
@@ -63,7 +64,7 @@ services:
       retries: 20
 
   mailpit:
-    image: axllent/mailpit:latest
+    image: axllent/mailpit:v1.33.0@sha256:9b3a463be15354c0f0eba91697d80e3e0d8a5623ef0e627cacc836bc17fd5231
     ports:
       - "8025:8025"   # web UI + API
       - "1025:1025"   # SMTP
@@ -115,6 +116,12 @@ services:
   worker:
     <<: *backend
     command: ["python", "-m", "app.workers"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers.healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
     # The worker goes back to standby by itself when it loses its DB lock; this covers crashes.
     restart: unless-stopped
     depends_on:
@@ -141,8 +148,9 @@ services:
 
   frontend:
     build: ./frontend
+    image: savona-delivery/frontend:dev
     ports:
-      - "8080:80"
+      - "8080:8080"   # nginx runs unprivileged on 8080 in the container
     depends_on:
       backend:
         condition: service_healthy

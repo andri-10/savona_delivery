@@ -12,6 +12,10 @@ from sqlalchemy import make_url
 # Keys of the execute_mission body that the B1 access-code field must never overwrite.
 _RESERVED_MISSION_KEYS = {"destinations", "mission_type", "loop_mission"}
 
+# Development defaults production refuses (docker-compose.yml, .env.example, common choices).
+_DEV_DB_PASSWORDS = {"", "savona", "postgres", "password", "changeme", "secret"}
+_DEV_SMTP_HOSTS = {"localhost", "127.0.0.1", "mailpit"}
+
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_DIR = BACKEND_DIR.parent
 
@@ -42,6 +46,11 @@ class Settings(BaseSettings):
 
     # core
     app_env: Literal["dev", "test", "prod"] = "dev"
+    # FastAPI debug mode (tracebacks in error pages). Refused in prod.
+    debug: bool = False
+    # Set only by docker-compose.real.yml (never in a .env file): with APP_ENV=prod, ROBOT_MODE
+    # lan/cloud is refused unless that override was used on purpose.
+    real_robots_compose: bool = False
     app_timezone: str = "Europe/Rome"
     log_level: str = "INFO"
     database_url: str = "postgresql+asyncpg://savona:savona@localhost:5432/savona"
@@ -77,7 +86,8 @@ class Settings(BaseSettings):
     smtp_from: str = "no-reply@savona-delivery.local"
     smtp_user: str | None = None
     smtp_password: SecretStr = SecretStr("")
-    smtp_starttls: bool = False
+    smtp_starttls: bool = False  # upgrade with STARTTLS (port 587)
+    smtp_tls: bool = False  # implicit TLS from the first byte (port 465)
 
     # robots
     robot_mode: Literal["fake", "lan", "cloud"] = "fake"
@@ -155,6 +165,9 @@ class Settings(BaseSettings):
     # Missions wait for an admin's "loaded" confirmation before dispatch (blocker B10).
     # None = required with real robots, not with fake robots.
     dispatch_require_loaded: bool | None = None
+    # A delivery still waiting for that confirmation is released (never sent, parcels back to
+    # the depot) after this; once confirmed, TELEMETRY_PLANNED_TIMEOUT_SECONDS counts from then.
+    dispatch_loading_timeout_seconds: float = Field(default=3600, ge=600)
     # A robot is offered to the planner only after being IDLE (and healthy) this long.
     planning_idle_settle_seconds: float = Field(default=20, ge=0)
     # Run the planner again this often while parcels wait at the depot (windows open over time;
@@ -243,6 +256,40 @@ class Settings(BaseSettings):
             raise ValueError(
                 "FERNET_KEY must be a valid Fernet key in prod and with real robots"
             ) from exc
+        return self
+
+    @model_validator(mode="after")
+    def _one_smtp_tls_mode(self) -> "Settings":
+        if self.smtp_tls and self.smtp_starttls:
+            raise ValueError("Set SMTP_TLS (port 465) or SMTP_STARTTLS (port 587), not both")
+        return self
+
+    @model_validator(mode="after")
+    def _prod_is_not_a_dev_setup(self) -> "Settings":
+        """Production refuses development leftovers (see .env.production.example)."""
+        if self.app_env != "prod":
+            return self
+        problems = []
+        if self.debug:
+            problems.append("DEBUG must be false")
+        if self.robot_mode != "fake" and not self.real_robots_compose:
+            problems.append(
+                "ROBOT_MODE=lan|cloud needs docker-compose.real.yml on purpose "
+                "(-f docker-compose.prod.yml -f docker-compose.real.yml); the hosted demo is fake"
+            )
+        db_password = str(make_url(self.database_url).password or "")
+        if db_password.lower() in _DEV_DB_PASSWORDS or db_password.startswith("change-me"):
+            problems.append("the database password is a development default (POSTGRES_PASSWORD)")
+        if self.notify_email == "smtp":
+            if self.smtp_host.lower() in _DEV_SMTP_HOSTS:
+                problems.append(
+                    "SMTP_HOST is the development Mailpit; set a real SMTP server or "
+                    "NOTIFY_EMAIL=off"
+                )
+            if self.smtp_user and not (self.smtp_starttls or self.smtp_tls):
+                problems.append("SMTP credentials need SMTP_STARTTLS=true or SMTP_TLS=true")
+        if problems:
+            raise ValueError("APP_ENV=prod refuses: " + "; ".join(problems))
         return self
 
     @property

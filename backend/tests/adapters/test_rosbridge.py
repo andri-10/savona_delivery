@@ -6,6 +6,7 @@ A small rosbridge v2 server runs in the test's event loop; the roslibpy client r
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -183,9 +184,11 @@ async def test_malformed_messages_are_ignored(
 
 
 async def test_a_tap_replayed_right_after_a_reconnect_is_ignored_b8(
-    bridge: FakeRosbridge, link: tuple[RosbridgeLink, Clock]
+    bridge: FakeRosbridge, link: tuple[RosbridgeLink, Clock], caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A latched publisher would hand every new subscription the last (old) tap."""
+    """A latched publisher would hand every new subscription the last (old) tap. Kept taps are
+    logged (the B8 field test reads them)."""
+    caplog.set_level(logging.INFO, logger="app.robots.rosbridge")
     lk, clock = link
     await eventually(lambda: len(bridge.subscribed()) == 3)
     await bridge.publish("input_at_waypoint/input", {})  # replayed on subscribe
@@ -207,6 +210,8 @@ async def test_a_tap_replayed_right_after_a_reconnect_is_ignored_b8(
     await bridge.publish("input_at_waypoint/input", {})  # a real tap later
     await eventually(lambda: lk.reading(clock.now()).taps != ())
     assert lk.reading(clock.now()).taps == (clock.now(),)
+    seen = [r.getMessage() for r in caplog.records if "tap seen" in r.getMessage()]
+    assert len(seen) == 1
 
 
 # ---------- never anything but a subscription ----------

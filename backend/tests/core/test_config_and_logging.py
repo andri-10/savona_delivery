@@ -86,17 +86,6 @@ def test_the_dev_fernet_fallback_is_for_fake_robots_only(monkeypatch: pytest.Mon
         crypto._key.cache_clear()
 
 
-def test_prod_accepts_generated_secrets() -> None:
-    settings = Settings(
-        _env_file=None,
-        app_env="prod",
-        jwt_secret=SecretStr("a" * 64),
-        fernet_key=SecretStr(Fernet.generate_key().decode()),
-    )
-
-    assert settings.app_env == "prod"
-
-
 def _format(record: logging.LogRecord, secrets: list[str]) -> str:
     return RedactingFormatter("%(message)s", secrets).format(record)
 
@@ -146,3 +135,76 @@ def test_the_database_password_is_redacted_in_logs_too() -> None:
         database_url="postgresql+asyncpg://savona:db-pass-123@db:5432/savona",
     )
     assert "db-pass-123" in settings.secret_values()
+
+
+# ---------- production refuses a development setup (P6B) ----------
+
+PROD_DB = "postgresql+asyncpg://savona:s3cr3t-db-password-xyz@db:5432/savona"
+
+
+def _prod(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "_env_file": None,
+        "app_env": "prod",
+        "jwt_secret": SecretStr("a" * 64),
+        "fernet_key": SecretStr(Fernet.generate_key().decode()),
+        "database_url": PROD_DB,
+        "notify_email": "off",
+    }
+    values.update(overrides)
+    return Settings(**values)  # type: ignore[arg-type]
+
+
+def test_a_production_setup_starts() -> None:
+    assert _prod().app_env == "prod"
+    smtp = _prod(
+        notify_email="smtp",
+        smtp_host="smtp.example.org",
+        smtp_port=587,
+        smtp_user="mailer",
+        smtp_password=SecretStr("pw"),
+        smtp_starttls=True,
+    )
+    assert smtp.notify_email == "smtp"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "problem"),
+    [
+        ({"debug": True}, "DEBUG must be false"),
+        ({"robot_mode": "lan"}, "docker-compose.real.yml"),
+        ({"robot_mode": "cloud"}, "docker-compose.real.yml"),
+        (
+            {"database_url": "postgresql+asyncpg://savona:savona@db:5432/savona"},
+            "database password",
+        ),
+        ({"notify_email": "smtp", "smtp_host": "mailpit"}, "Mailpit"),
+        ({"notify_email": "smtp", "smtp_host": "localhost"}, "Mailpit"),
+        (
+            {"notify_email": "smtp", "smtp_host": "smtp.example.org", "smtp_user": "mailer"},
+            "SMTP_STARTTLS",
+        ),
+    ],
+)
+def test_production_refuses_development_leftovers(
+    overrides: dict[str, object], problem: str
+) -> None:
+    with pytest.raises(ValidationError, match=problem):
+        _prod(**overrides)
+
+
+def test_real_robots_in_production_only_through_the_real_override() -> None:
+    settings = _prod(robot_mode="lan", real_robots_compose=True)
+    assert settings.robot_mode == "lan"
+
+
+def test_development_keeps_its_defaults() -> None:
+    settings = Settings(
+        _env_file=None, app_env="dev", debug=True, notify_email="smtp", smtp_host="mailpit"
+    )
+    assert settings.debug and settings.smtp_host == "mailpit"
+
+
+def test_one_smtp_tls_mode_at_a_time() -> None:
+    with pytest.raises(ValidationError, match="not both"):
+        Settings(_env_file=None, smtp_tls=True, smtp_starttls=True)

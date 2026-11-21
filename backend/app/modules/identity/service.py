@@ -502,6 +502,11 @@ async def email_contact(session: AsyncSession, user_id: uuid.UUID) -> EmailConta
     return EmailContact(email=user.email, wants_email=user.notify_email)
 
 
+async def admin_alert_recipients(session: AsyncSession) -> list[str]:
+    """Verified admins who chose to get notifications by email (alerts, see notifications)."""
+    return await repo.emails_wanting_notifications(session, Role.admin)
+
+
 async def stream_still_allowed(
     session: AsyncSession, user_id: uuid.UUID, role: Role, token_version: int
 ) -> bool:

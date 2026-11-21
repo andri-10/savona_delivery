@@ -1,6 +1,8 @@
 # REAL ROBOTS. Only when a human asked for this exact action (AGENTS.md hard rule 1).
 #
 #   docker compose -f docker-compose.yml -f docker-compose.real.yml up -d --build db mailpit backend worker frontend
+# or on top of the production file (no Mailpit; APP_ENV=prod refuses lan/cloud without this file):
+#   docker compose --env-file .env.production -f docker-compose.prod.yml -f docker-compose.real.yml up -d --build
 #
 # The default docker-compose.yml pins ROBOT_MODE=fake for the backend and the worker; only this
 # override lets them use ROBOT_MODE from .env (lan = the robots' REST API on the LAN + rosbridge
@@ -17,9 +19,12 @@
 # Do not start the fake robots with it; someone must be able to press the emergency stop.
 
 x-real-robots: &real-robots
-  ROBOT_MODE: ${ROBOT_MODE:?set ROBOT_MODE=lan or cloud in .env to use docker-compose.real.yml}
+  ROBOT_MODE: ${ROBOT_MODE:?set ROBOT_MODE=lan or cloud in .env (or .env.production with the prod file) to use docker-compose.real.yml}
   ROBOTS_CONFIG: /app/config/robots.yaml
   TELEMETRY_ROBOT_TIME_SCALE: "1"  # real robots run in real time
+  # Tells the backend this override was used on purpose: with APP_ENV=prod it refuses
+  # ROBOT_MODE=lan|cloud without it (docker-compose.prod.yml pins ROBOT_MODE=fake).
+  REAL_ROBOTS_COMPOSE: "true"
 
 services:
   backend:

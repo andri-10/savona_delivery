@@ -240,6 +240,8 @@ class RosbridgeLink:
             if self._ready_at is not None and now - self._ready_at < self._tap_grace:
                 logger.info("rosbridge %s: tap right after connecting ignored", self.name)
                 return
+            # Field test of B8 (docs/field-test-checklist.md): does it fire on a tap only?
+            logger.info("rosbridge %s: tap seen on input_at_waypoint/input", self.name)
             self._taps.append(now)
 
     # ---------- reading (telemetry task) ----------

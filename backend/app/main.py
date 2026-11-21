@@ -74,6 +74,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings)
     app = FastAPI(
+        debug=settings.debug,
         title="Savona Campus Robot Delivery API",
         version=__version__,
         lifespan=lifespan,

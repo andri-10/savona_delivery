@@ -9348,7 +9348,7 @@
           "notify_email": {
             "type": "boolean",
             "title": "Notify Email",
-            "description": "Also send notifications by email"
+            "description": "Also send notifications by email (off by default). Customers: every inbox notification (parcel at the depot, removed, on its way, robot at the stop, delivered, failed, held, closed). Admins: each new or reopened admin alert. Couriers: none yet. Never the TR4 door code: it is only shown by GET /customer/parcels/{id}/access-code."
           },
           "customer": {
             "anyOf": [
@@ -9449,7 +9449,8 @@
                 "type": "null"
               }
             ],
-            "title": "Notify Email"
+            "title": "Notify Email",
+            "description": "Also send notifications by email (off by default). Customers: every inbox notification (parcel at the depot, removed, on its way, robot at the stop, delivered, failed, held, closed). Admins: each new or reopened admin alert. Couriers: none yet. Never the TR4 door code: it is only shown by GET /customer/parcels/{id}/access-code."
           }
         },
         "type": "object",

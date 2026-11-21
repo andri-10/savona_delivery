@@ -123,6 +123,9 @@ class Telemetry:
     sample_s: float = 10
     position_event_s: float = 1
     planned_timeout_s: float = 600
+    # B10: a delivery waiting for the staff's "loaded" is released only after this (None = no
+    # loading step: fake robots).
+    loading_timeout_s: float | None = None
     stuck_s: float = 900
     ros: RosbridgeHub | None = None  # rosbridge evidence (lan/fake robots), else polling only
     _memory: dict[uuid.UUID, _Memory] = field(default_factory=dict)
@@ -172,17 +175,31 @@ class Telemetry:
 
     async def release_stale_planned(self) -> int:
         """PLANNED missions whose dispatch step never ran or failed (it is retry=False) would
-        keep their parcels ASSIGNED forever. They were never sent: abort and release them."""
-        async with self.sessions() as session:
-            stale = await repo.planned_older_than(
-                session, timedelta(seconds=self.planned_timeout_s)
+        keep their parcels ASSIGNED forever. They were never sent: abort and release them. A
+        delivery still waiting for its loading confirmation (B10) gets `loading_timeout_s`; a
+        loaded one that is released holds its robot (its shelves must be emptied first)."""
+        age = timedelta(seconds=self.planned_timeout_s)
+        loading_age = (
+            None if self.loading_timeout_s is None else timedelta(seconds=self.loading_timeout_s)
+        )
+
+        async def due(
+            session: AsyncSession, mission_id: uuid.UUID | None = None
+        ) -> list[uuid.UUID]:
+            return await repo.planned_older_than(
+                session, age, loading_age, loaded_before=clock.now() - age, mission_id=mission_id
             )
+
+        async with self.sessions() as session:
+            stale = await due(session)
         released = 0
         for mission_id in stale:
             async with self.sessions() as session, session.begin():
                 mission = await repo.lock_mission(session, mission_id)
                 if mission is None or mission.state is not MissionState.PLANNED:
                     continue
+                if not await due(session, mission_id):
+                    continue  # e.g. "loaded" confirmed since the scan: its dispatch is coming
                 service.set_mission_state(mission, MissionState.ABORTED)
                 mission.aborted_reason = AbortReason.dispatch_failed
                 mission.finished_at = clock.now()
@@ -195,6 +212,10 @@ class Telemetry:
                         parcel_ids=await repo.parcel_ids_of_mission(session, mission.id),
                     ),
                 )
+                if mission.loaded_at is not None:
+                    # The parcels are on its shelves but recorded at the depot: no new trip
+                    # until someone unloads it and releases the robot.
+                    await service.hold_robot(session, mission.robot_id, "loaded, not sent: unload")
                 logger.warning("Mission %s was never dispatched; parcels released", mission.id)
                 released += 1
         return released

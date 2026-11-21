@@ -34,6 +34,9 @@ cd frontend && pnpm dev                             # http://localhost:5173 (pro
 | Mailpit (dev email) | http://localhost:8025 |
 | Fake robots (TR3, TR3, TR4) | http://localhost:18081 · 18082 · 18083 (`GET /status`) |
 
+Production or the hosted demo: `docker-compose.prod.yml` with `.env.production` (db, backend,
+worker, nginx; fake robots only with `--profile demo`). See [docs/deploy.md](docs/deploy.md).
+
 `docker compose` always runs the backend and the worker with `ROBOT_MODE=fake`, whatever `.env`
 says: it can only drive the fake robots. Real robots (`lan` / `cloud`) need the override file on
 purpose (see [Real robots](#real-robots)), only when a human decides so, with someone next to the

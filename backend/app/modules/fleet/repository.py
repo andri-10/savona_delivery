@@ -2,7 +2,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +17,7 @@ from app.modules.fleet.models import (
     Robot,
     RobotDestination,
 )
-from app.modules.fleet.schemas import DestinationKind
+from app.modules.fleet.schemas import DestinationKind, MissionType
 
 
 async def get_destination(
@@ -198,12 +198,37 @@ async def parcel_ids_of_mission(session: AsyncSession, mission_id: uuid.UUID) ->
     return list(rows)
 
 
-async def planned_older_than(session: AsyncSession, age: timedelta) -> list[uuid.UUID]:
-    # Database time, like `created_at` itself.
-    rows = await session.scalars(
-        select(Mission.id).where(Mission.state == "PLANNED", Mission.created_at < func.now() - age)
-    )
-    return list(rows)
+async def planned_older_than(
+    session: AsyncSession,
+    age: timedelta,
+    loading_age: timedelta | None = None,
+    *,
+    loaded_before: datetime | None = None,
+    mission_id: uuid.UUID | None = None,
+) -> list[uuid.UUID]:
+    """PLANNED missions older than `age` (database time, like `created_at`). With `loading_age`
+    (B10: deliveries wait for the staff's "loaded"), a delivery not loaded yet gets
+    `loading_age` from its creation instead, and a loaded one is due once `loaded_at` (app
+    clock, like the confirmation that wrote it) is before `loaded_before`. `mission_id`: check
+    that one mission only (again, under its row lock)."""
+    now = func.now()
+    if loading_age is None:
+        due = Mission.created_at < now - age
+    else:
+        delivery = Mission.type == MissionType.delivery
+        due = or_(
+            and_(~delivery, Mission.created_at < now - age),
+            and_(delivery, Mission.loaded_at.is_(None), Mission.created_at < now - loading_age),
+            and_(
+                delivery,
+                Mission.loaded_at.is_not(None),
+                Mission.loaded_at < (loaded_before if loaded_before is not None else now - age),
+            ),
+        )
+    query = select(Mission.id).where(Mission.state == "PLANNED", due)
+    if mission_id is not None:
+        query = query.where(Mission.id == mission_id)
+    return list(await session.scalars(query))
 
 
 async def parcels_last_aborted_on(

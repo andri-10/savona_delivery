@@ -26,5 +26,6 @@ class SmtpNotifier:
             username=s.smtp_user,
             password=s.smtp_password.get_secret_value() or None,
             start_tls=s.smtp_starttls,
+            use_tls=s.smtp_tls,
             timeout=10,
         )
