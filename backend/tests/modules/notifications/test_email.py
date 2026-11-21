@@ -3,6 +3,7 @@
 import uuid
 from datetime import timedelta
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -99,3 +100,27 @@ async def test_parcel_alerts_name_the_parcel_and_resolved_ones_are_not_emailed(
     await db_session.commit()
     await drain(dispatcher)
     assert len(mail.sent) == 1
+
+
+async def test_a_slow_mail_server_does_not_hold_up_the_dispatcher(
+    db_session: AsyncSession,
+    dispatcher: Dispatcher,
+    mail: RecordingNotifier,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from app.modules.notifications import handlers
+
+    await _admin(db_session, wants_email=True)
+    robot = await make_robot(db_session)
+
+    async def hangs(message: object) -> None:
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(mail, "send_email", hangs)
+    monkeypatch.setattr(handlers, "ALERT_EMAIL_TIMEOUT_S", 0.05)
+    await service.raise_alert(db_session, AlertCode.robot_offline, robot_id=robot.id)
+    await db_session.commit()
+
+    await asyncio.wait_for(drain(dispatcher), timeout=5)  # done, not retried

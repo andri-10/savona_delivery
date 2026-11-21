@@ -18,7 +18,9 @@ Print it, tick the boxes, and write every observed value in the margins. Copy th
 - The app may only send `execute_mission` (validated first, `loop_mission: false`),
   `stop_mission` and `say`. Nothing is ever published on rosbridge (subscribe-only by code);
   no ROS package is installed; the Tactile cloud is read only (`GET /items/Destination`).
-- Planning stays a dry run (`PLANNING_ENABLED` empty) except in section F. Each delivery waits
+- Planning stays a dry run (`PLANNING_ENABLED` empty) except in section E, which switches it
+  on and off again. With planning on, the app also sends a released robot that sits charged at
+  its charger back to its return point by itself: never run section G with planning on. Each delivery waits
   for the "loaded" confirmation (`DISPATCH_REQUIRE_LOADED`, on with real robots: B10).
 - TR4 door codes (B1) and charging by the app (B3) stay **off**: their code paths refuse on real
   robots. This session only collects the facts needed to switch them on later.
@@ -60,6 +62,10 @@ Roles: operator (laptop), robot person (emergency stop), note taker.
 - [ ] **B6, network.** The laptop is on the robots' LAN. For each robot:
       `curl -s http://<ip>:18080/status | jq .` answers (a GET: nothing moves). Note which
       network and addresses were used. Port 9090 (rosbridge) reachable: `nc -zv <ip> 9090`.
+- [ ] Create the field database (an existing `db-data` volume does not create a new
+      `POSTGRES_DB` by itself):
+      `docker compose up -d db && docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE \"$POSTGRES_DB\" OWNER \"$POSTGRES_USER\""'`
+      (it answers "already exists" on a second run: fine).
 - [ ] Start the stack **without fake robots**:
       `docker compose -f docker-compose.yml -f docker-compose.real.yml up -d --build db mailpit backend worker frontend`.
       `curl -s localhost:8000/api/v1/health` shows `ok`. The worker log shows
@@ -99,7 +105,7 @@ Roles: operator (laptop), robot person (emergency stop), note taker.
 - [ ] **Each robot's return point and charger must be real destinations** before anything
       moves. Today only the seed or SQL sets them (no admin endpoint yet, see PROGRESS):
 
-      docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+      docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
       UPDATE robots SET
         return_destination_id   = (SELECT id FROM robot_destinations WHERE name = '<real return point>'),
         charging_destination_id = (SELECT id FROM robot_destinations WHERE name = '<real charger>')
@@ -146,17 +152,23 @@ robot all the way.
       `api GET /admin/missions/<id> | jq '.stops'` shows the stop's `outcome` (expected:
       `CONFIRMED`) and the parcel is `DELIVERED`.
 - [ ] Back at the return point: mission `COMPLETED`, the robot `IDLE`. Hold it again.
-- [ ] **B8, a timeout.** **[GO]** Repeat with a second parcel. This time nobody taps: the
-      robot leaves when the countdown ends. Expected: **no** `tap seen` log line, the stop
+- [ ] **B8, a timeout.** Announce a second parcel for the same building (courier: van, parcel,
+      arrived) and release the same robot. Check the new `PLANNED` mission's stops as before,
+      put the parcel on the named shelf, then **[GO]** `POST /admin/missions/<id>/loaded`. This
+      time nobody taps: the robot leaves when the countdown ends. Expected: **no** `tap seen` log line, the stop
       `TIMED_OUT`, the parcel `FAILED`, and back `AT_DEPOT` when the robot is home (D18). Also
       try the screen's "extend" (pause) once and note what `/status` shows.
-- [ ] **Stop.** **[GO]** During a third trip, `api POST /admin/robots/<id>/stop`. The robot stops; the
+- [ ] **Stop.** A third trip, prepared the same way (parcel, release, check, shelf, **[GO]**
+      loaded). **[GO]** While it drives, `api POST /admin/robots/<id>/stop`. The robot stops; the
       mission ends `ABORTED` (`stopped_by_admin`); the robot is put on hold; its parcels wait as
       `FAILED` until the robot is back at its return point. Bring it back from its screen and
       note what `/status` shows on the way (`last_mission_aborted`, `last_mission_type`).
 - [ ] Emergency stop (optional, with the robot person's agreement): press it while the robot
       drives. Note what `/status` reports (`error_message`, `*_is_fine`), how the app shows it
       (`ERROR`, alert), and how the robot recovers.
+- [ ] **Planning off again:** hold the robot, empty `PLANNING_ENABLED` in `.env`, restart backend
+      and worker (`docker compose -f docker-compose.yml -f docker-compose.real.yml up -d backend worker`).
+      `api GET /admin/planning/status` and the next run show a dry run.
 
 ## F. B10: loading at the depot (10 min, discussion at the robot)
 
@@ -167,11 +179,15 @@ robot all the way.
 
 ## G. Only if Tactile confirmed B3 before the session (15 min)
 
-- [ ] Agree with the supervisor first. Set `TACTILE_CHARGE_VIA_PARKING=true`, restart backend and
-      worker, release one robot, **[GO]** `api POST /admin/robots/<id>/charge`. Note: does
-      it drive to the charger and dock; does `battery_state` report charging; when does the
-      app show `CHARGING`. **[GO]** `api POST /admin/robots/<id>/home` afterwards: does it undock?
-      Set the flag back to `false` before you leave.
+- [ ] Agree with the supervisor first. Check that `PLANNING_ENABLED` is **empty** (end of
+      section E): with planning on, the app would send the robot home from the charger by
+      itself, without a [GO].
+- [ ] Set `TACTILE_CHARGE_VIA_PARKING=true`, restart backend and worker, release one robot,
+      **[GO]** `api POST /admin/robots/<id>/charge`. Note: does it drive to the charger and
+      dock; does `battery_state` report charging; when does the app show `CHARGING`. Hold the
+      robot as soon as it is docked.
+- [ ] Release it only for **[GO]** `api POST /admin/robots/<id>/home`: does it undock? Hold it
+      again at the return point. Set the flag back to `false` before you leave.
 
 ## H. Not tested on site
 

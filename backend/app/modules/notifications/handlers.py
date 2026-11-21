@@ -5,6 +5,8 @@ before acting and dedupe through `Notification.dedupe_key`, so a redelivered or 
 never creates a second notification.
 """
 
+import asyncio
+import logging
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,6 +74,9 @@ EMAILED_TYPES = frozenset(
     }
 )
 IN_APP_ONLY: frozenset[NotificationType] = frozenset()
+ALERT_EMAIL_TIMEOUT_S = 5.0
+
+logger = logging.getLogger("app.notifications")
 
 
 async def _notify_at_depot(session: AsyncSession, parcel: parcels_service.ParcelBrief) -> None:
@@ -382,8 +387,8 @@ async def email_admins_about_an_alert(
     session: AsyncSession, event: AdminAlertRaised, ctx: HandlerContext
 ) -> None:
     """New or reopened alert (a repeat of an open one is not announced, so not emailed either)
-    to admins with `notify_email` on. Best effort: a mail outage is logged, never retried, and
-    never raises a further alert; the alert itself is in the app."""
+    to admins with `notify_email` on. Best effort and bounded (ALERT_EMAIL_TIMEOUT_S): a mail
+    outage is logged, never retried, and never raises a further alert; the alert is in the app."""
     if event.alert_id is None:
         return  # stored before P6
     alert = await service.get_alert(session, event.alert_id)
@@ -405,11 +410,14 @@ async def email_admins_about_an_alert(
         lines.append(f"Raised {alert.count} times since {alert.at:%Y-%m-%d %H:%M} UTC.")
     lines.append("Acknowledge or resolve it on the admin alerts page.")
     subject = f"[{alert.severity}] {alert.message}"
-    for to in recipients:
-        await send_quietly(
-            ctx.notifier,
-            EmailMessage(to=to, subject=subject, body="\n".join(lines) + EMAIL_FOOTER),
-        )
+    body = "\n".join(lines) + EMAIL_FOOTER
+    sends = [send_quietly(ctx.notifier, EmailMessage(to, subject, body)) for to in recipients]
+    try:
+        # Bounded: this runs in the single outbox dispatcher, ahead of e.g. a MissionLoaded
+        # dispatch; a slow mail server must not delay a robot the staff just cleared to leave.
+        await asyncio.wait_for(asyncio.gather(*sends), timeout=ALERT_EMAIL_TIMEOUT_S)
+    except TimeoutError:
+        logger.warning("Alert email not sent within %.0f s; skipped", ALERT_EMAIL_TIMEOUT_S)
 
 
 @handles(MissionRejected)

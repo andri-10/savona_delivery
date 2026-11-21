@@ -179,7 +179,9 @@ Confirm within an hour of planning (`DISPATCH_LOADING_TIMEOUT_SECONDS`, default 
 still waiting after that is ended as never sent and its parcels go back to the planner. If that
 happens (the confirmation answers 409 `mission_not_planned`), take the parcels off the robot
 again. After the confirmation, the trip must leave within 10 minutes
-(`TELEMETRY_PLANNED_TIMEOUT_SECONDS`), otherwise it is ended the same way.
+(`TELEMETRY_PLANNED_TIMEOUT_SECONDS`), otherwise it is ended the same way. Then the robot is also put
+**on hold** ("loaded, not sent: unload"): its shelves still hold parcels the app now counts as
+at the depot. Unload it, then release the robot.
 
 > **API flow:** `POST /api/v1/admin/missions/{mission_id}/loaded` → 200 mission.
 > 409 `mission_not_planned` once it has left or ended.

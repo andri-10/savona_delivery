@@ -299,7 +299,7 @@ async def test_a_planned_mission_that_was_never_dispatched_releases_its_parcels(
 
 
 async def test_a_delivery_waiting_for_its_loading_gets_the_longer_timeout(
-    client: AsyncClient, db_session: AsyncSession, telemetry: Telemetry
+    client: AsyncClient, db_session: AsyncSession, telemetry: Telemetry, clock: FixedClock
 ) -> None:
     """B10: staff may take a while to load; once confirmed, the dispatch timeout restarts."""
     import dataclasses
@@ -312,6 +312,7 @@ async def test_a_delivery_waiting_for_its_loading_gets_the_longer_timeout(
 
     real = dataclasses.replace(telemetry, planned_timeout_s=600, loading_timeout_s=3600)
     robot = await make_robot(db_session)
+    robot_id = robot.id
     destination = await db_session.scalar(select(RobotDestination).limit(1))
     assert destination is not None
     customer = await make_user(db_session, building=await make_building(db_session))
@@ -331,10 +332,66 @@ async def test_a_delivery_waiting_for_its_loading_gets_the_longer_timeout(
 
     await age(created_at=func.now() - timedelta(minutes=30))
     assert await real.release_stale_planned() == 0  # still waiting for the staff
-    await age(loaded_at=func.now() - timedelta(minutes=5))
+    await age(loaded_at=clock.now() - timedelta(minutes=5))
     assert await real.release_stale_planned() == 0  # loaded 5 min ago: dispatch has time
-    await age(loaded_at=func.now() - timedelta(minutes=11))
+    await age(loaded_at=clock.now() - timedelta(minutes=11))
     assert await real.release_stale_planned() == 1
+    # Loaded but never sent: the parcels are on its shelves, so the robot waits for the staff.
+    db_session.expire_all()
+    held = await db_session.get(Robot, robot_id)
+    assert held is not None and held.on_hold and held.hold_reason == "loaded, not sent: unload"
+
+
+async def test_a_loading_confirmed_after_the_scan_is_not_released(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    telemetry: Telemetry,
+    clock: FixedClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scan runs without locks; "loaded" may be confirmed before the release locks the row."""
+    import dataclasses
+
+    from app.modules.fleet import repository as fleet_repo
+    from app.modules.fleet import service as fleet_service
+    from app.modules.fleet.models import RobotDestination
+    from app.modules.fleet.schemas import MissionType, Shelf
+    from tests.factories import make_building, make_robot, make_user
+    from tests.modules.notifications.helpers import parcel_at_depot
+
+    real = dataclasses.replace(telemetry, loading_timeout_s=3600)
+    robot = await make_robot(db_session)
+    destination = await db_session.scalar(select(RobotDestination).limit(1))
+    assert destination is not None
+    customer = await make_user(db_session, building=await make_building(db_session))
+    parcel_id, _, _ = await parcel_at_depot(client, db_session, customer, code="LATE-LOAD")
+    mission = await fleet_service.plan_mission(
+        db_session,
+        robot,
+        MissionType.delivery,
+        [fleet_service.PlannedStop(destination.id, Shelf.top, [uuid.UUID(parcel_id)])],
+    )
+    await db_session.commit()
+    mission_id = mission.id
+    await db_session.execute(
+        update(Mission)
+        .where(Mission.id == mission_id)
+        .values(created_at=func.now() - timedelta(minutes=61), loaded_at=clock.now())
+    )
+    await db_session.commit()
+    scan = fleet_repo.planned_older_than
+
+    async def scanned_before_the_confirmation(*args: Any, **kwargs: Any) -> list[uuid.UUID]:
+        if kwargs.get("mission_id") is None:
+            return [mission_id]  # what the scan saw a moment before "loaded"
+        return await scan(*args, **kwargs)
+
+    monkeypatch.setattr(fleet_repo, "planned_older_than", scanned_before_the_confirmation)
+
+    assert await real.release_stale_planned() == 0
+    db_session.expire_all()
+    m = await db_session.get(Mission, mission_id)
+    assert m is not None and m.state is MissionState.PLANNED
 
 
 async def test_an_unloaded_delivery_is_released_after_the_loading_timeout(
