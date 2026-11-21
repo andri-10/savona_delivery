@@ -77,9 +77,10 @@ class AlertState(StrEnum):
 
 
 class AlertOut(BaseModel):
-    """One stored alert. While it is not resolved, the same code for the same subject (the
-    parcel, else the robot, else the failed event) only raises `count`: one alert per robot or
-    parcel and kind until an admin resolves it."""
+    """One stored alert: at most one unresolved alert per kind and subject (the parcel, else
+    the robot, else the failed event) until an admin resolves it. Raising it again raises
+    `count`; it also reopens an acknowledged alert (and is pushed again), as does a repeat about
+    another mission (`mission_id` then shows the latest)."""
 
     id: UUID
     severity: Literal["info", "warning", "critical"]
@@ -142,7 +143,8 @@ class PlanningRunEvent(BaseModel):
 
 
 class AlertEvent(BaseModel):
-    """A new alert (not sent again when a deduplicated alert repeats)."""
+    """A new alert, or one reopened by a repeat (acknowledged before, or another mission).
+    Plain repeats of an open alert are not sent: replace by `alert.id`."""
 
     type: Literal["alert"] = "alert"
     alert: AlertOut

@@ -119,11 +119,15 @@ async def list_robots(session: AsyncSession) -> list[Robot]:
 # ---------- missions ----------
 
 
-async def lock_mission(session: AsyncSession, mission_id: uuid.UUID) -> Mission | None:
+async def lock_mission(
+    session: AsyncSession, mission_id: uuid.UUID, *, skip_locked: bool = False
+) -> Mission | None:
+    """`skip_locked`: None if another transaction holds it (for background sweeps that must
+    not wait behind dispatch or telemetry)."""
     return await session.scalar(
         select(Mission)
         .where(Mission.id == mission_id)
-        .with_for_update()
+        .with_for_update(skip_locked=skip_locked)
         .execution_options(populate_existing=True)
     )
 
@@ -231,7 +235,7 @@ async def parcels_last_aborted_on(
 
 
 async def active_mission_progress(
-    session: AsyncSession,
+    session: AsyncSession, mission_id: uuid.UUID | None = None
 ) -> list[tuple[uuid.UUID, datetime, datetime | None]]:
     """(mission id, last progress, stuck_alerted_at) of every mission sent to a robot. Progress =
     the latest of claimed, started, a stop reached or left."""
@@ -247,7 +251,10 @@ async def active_mission_progress(
     rows = await session.execute(
         select(Mission.id, progress, Mission.stuck_alerted_at)
         .outerjoin(MissionStop, MissionStop.mission_id == Mission.id)
-        .where(Mission.state.in_(ACTIVE_MISSION_STATES))
+        .where(
+            Mission.state.in_(ACTIVE_MISSION_STATES),
+            *([Mission.id == mission_id] if mission_id is not None else []),
+        )
         .group_by(Mission.id)
     )
     return [(mid, at, alerted) for mid, at, alerted in rows]

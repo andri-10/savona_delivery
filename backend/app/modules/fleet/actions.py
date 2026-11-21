@@ -176,6 +176,28 @@ RUNNING_MISSION_STATES = (
 ROBOT_DRIVING = (RobotState.DELIVERING, RobotState.RETURNING, RobotState.GOING_TO_CHARGE)
 
 
+def _may_still_drive(robot: Robot) -> bool:
+    """Telemetry shows the robot on a mission, or it reports a health problem and is still
+    answering (ERROR comes before the mission in telemetry: a robot whose cloud link flaps is
+    ERROR while it keeps driving). Telemetry settles those itself (give-up after
+    TELEMETRY_MISSION_GIVE_UP_SECONDS once it no longer drives our route), or an admin stops it."""
+    if robot.state in ROBOT_DRIVING:
+        return True
+    if robot.state is not RobotState.ERROR or robot.last_seen_at is None:
+        return False
+    recent = timedelta(seconds=get_settings().telemetry_offline_after_seconds)
+    return clock.now() - robot.last_seen_at <= recent
+
+
+def _still_driving() -> AppError:
+    return AppError(
+        "robot_reports_mission",
+        "The robot is still answering and may be driving: stop it "
+        "(POST /admin/robots/{id}/stop) or let telemetry settle the mission",
+        409,
+    )
+
+
 def _mission_not_found() -> AppError:
     return AppError("not_found", "Mission not found", 404)
 
@@ -210,13 +232,8 @@ async def resolve_mission(
         )
     robot = await repo.lock_robot(session, mission.robot_id)
     assert robot is not None  # FK
-    if robot.state in ROBOT_DRIVING:
-        raise AppError(
-            "robot_reports_mission",
-            "Telemetry shows the robot driving a mission: stop it instead "
-            "(POST /admin/robots/{id}/stop)",
-            409,
-        )
+    if _may_still_drive(robot):
+        raise _still_driving()
     service.set_mission_state(mission, MissionState.ABORTED)
     mission.aborted_reason = AbortReason.resolved_by_admin
     mission.finished_at = clock.now()
@@ -257,7 +274,15 @@ async def parcels_back(
             409,
             {"state": mission.state.value},
         )
+    robot = await repo.get_robot(session, mission.robot_id)
+    if robot is not None and _may_still_drive(robot):
+        raise _still_driving()  # e.g. on its way home with the load: it brings them itself
     candidates = await repo.parcels_whose_latest_mission_is(session, mission.id)
+    if await parcels_service.on_board_among(session, candidates):
+        # The mission just ended: its parcels become FAILED in a moment (worker).
+        raise AppError(
+            "parcels_not_settled", "The mission's parcels are still being updated; retry", 409
+        )
     moved = await parcels_service.back_at_depot(session, candidates)
     if moved:
         outbox.add(session, ParcelsBackAtDepot(robot_id=mission.robot_id, parcel_ids=moved))

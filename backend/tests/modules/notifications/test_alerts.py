@@ -92,17 +92,44 @@ async def test_a_resolved_alert_opens_a_new_one_next_time(
 
     acked = await service.acknowledge_alert(db_session, alert_id, admin.id)
     assert acked.state is AlertState.acknowledged and acked.acknowledged_at == clock.now()
-    # Acknowledged alerts still swallow repeats.
+    # A repeat after the admin saw it is news: the same alert opens again and is pushed.
+    assert await service.raise_alert(db_session, AlertCode.battery_low, robot_id=robot.id)
+    reopened = await service.get_alert(db_session, alert_id)
+    assert reopened is not None
+    assert (reopened.state, reopened.count, reopened.acknowledged_at) == (AlertState.open, 2, None)
+    # While open, repeats only count.
     assert not await service.raise_alert(db_session, AlertCode.battery_low, robot_id=robot.id)
 
     resolved = await service.resolve_alert(db_session, alert_id, admin.id)
-    assert (resolved.state, resolved.count) == (AlertState.resolved, 2)
+    assert (resolved.state, resolved.count) == (AlertState.resolved, 3)
     assert await service.raise_alert(db_session, AlertCode.battery_low, robot_id=robot.id)
     await db_session.commit()
 
     assert await count(db_session, Alert) == 2
-    assert len(await outbox_rows(db_session, "AdminAlertRaised")) == 2
+    assert len(await outbox_rows(db_session, "AdminAlertRaised")) == 3
     assert len(await outbox_rows(db_session, "AlertUpdated")) == 2
+
+
+async def test_a_repeat_about_another_mission_is_pushed_again(db_session: AsyncSession) -> None:
+    """E.g. a second stuck mission on the same robot while the first alert is still open."""
+    robot = await make_robot(db_session)
+    first, second = await _missions(db_session, robot.id, 2)
+
+    assert await service.raise_alert(
+        db_session, AlertCode.mission_stuck, robot_id=robot.id, mission_id=first
+    )
+    assert not await service.raise_alert(
+        db_session, AlertCode.mission_stuck, robot_id=robot.id, mission_id=first
+    )
+    assert await service.raise_alert(
+        db_session, AlertCode.mission_stuck, robot_id=robot.id, mission_id=second
+    )
+    await db_session.commit()
+
+    (alert,) = (await service.list_alerts(db_session, _page(), states=list(AlertState))).items
+    assert (alert.count, alert.mission_id) == (3, second)
+    pushed = await outbox_rows(db_session, "AdminAlertRaised")
+    assert [p.payload["mission_id"] for p in pushed] == [str(first), str(second)]
 
 
 async def test_alerts_without_a_robot_or_parcel_dedupe_globally_or_per_event(

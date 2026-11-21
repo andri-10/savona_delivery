@@ -189,12 +189,20 @@ def _held_note(attempts: int) -> str:
 
 def fail_unconfirmed(session: AsyncSession, parcel: Parcel, note: str) -> None:
     """ASSIGNED → FAILED: they left with a robot that never confirmed the mission (admin
-    resolve). It counts as a delivery attempt."""
-    _transition(session, parcel, ParcelState.FAILED, note)
+    resolve). It counts as a delivery attempt (counted first: the event carries it)."""
     parcel.attempts += 1
+    _transition(session, parcel, ParcelState.FAILED, note)
 
 
 STAFF_BACK = "Back at the depot (confirmed by the campus staff)"
+
+
+async def on_board_among(session: AsyncSession, parcel_ids: Sequence[uuid.UUID]) -> bool:
+    """Any still ASSIGNED or OUT_FOR_DELIVERY (their mission's end not applied yet)."""
+    return any(
+        p.state in (ParcelState.ASSIGNED, ParcelState.OUT_FOR_DELIVERY)
+        for p in await repo.many(session, parcel_ids)
+    )
 
 
 async def back_at_depot(session: AsyncSession, parcel_ids: Sequence[uuid.UUID]) -> list[uuid.UUID]:

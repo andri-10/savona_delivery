@@ -211,22 +211,27 @@ class Telemetry:
                 for mission_id, progress, alerted in await repo.active_mission_progress(session)
                 if now - progress >= limit and (alerted is None or alerted < progress)
             ]
-        for mission_id, progress in due:
+        alerted = 0
+        for mission_id, _ in due:
             async with self.sessions() as session, session.begin():
-                mission = await repo.lock_mission(session, mission_id)
-                if mission is None or mission.state not in (
-                    MissionState.DISPATCHING,
-                    MissionState.DISPATCHED,
-                    MissionState.IN_PROGRESS,
-                ):
+                # Never wait behind dispatch or a reading: a busy mission is looked at next poll.
+                mission = await repo.lock_mission(session, mission_id, skip_locked=True)
+                if mission is None:
                     continue
+                fresh = await repo.active_mission_progress(session, mission_id)
+                if not fresh:
+                    continue  # ended meanwhile
+                (_, progress, last_alert) = fresh[0]
+                if now - progress < limit or (last_alert is not None and last_alert >= progress):
+                    continue  # progress meanwhile, or already told
                 mission.stuck_alerted_at = now
                 outbox.add(
                     session,
                     MissionStuck(robot_id=mission.robot_id, mission_id=mission.id, since=progress),
                 )
                 logger.warning("Mission %s: no progress for %.0f s", mission.id, self.stuck_s)
-        return len(due)
+                alerted += 1
+        return alerted
 
     async def apply(
         self,
@@ -243,6 +248,12 @@ class Telemetry:
         async with self.sessions() as session, session.begin():
             mission_id = await repo.active_mission_id(session, robot_id)
             mission = await repo.lock_mission(session, mission_id) if mission_id else None
+            if mission is not None and mission.state not in (
+                MissionState.DISPATCHING,
+                MissionState.DISPATCHED,
+                MissionState.IN_PROGRESS,
+            ):
+                mission = None  # ended meanwhile (e.g. resolved by an admin)
             robot = await repo.lock_robot(session, robot_id)
             if robot is None:
                 return None

@@ -645,7 +645,7 @@ export interface paths {
         put?: never;
         /**
          * Send an idle robot back to its return point (moves the robot)
-         * @description Plans a `parking` mission to the robot's return point (depot), e.g. after charging or after a stop left it on campus. Same rules as Charge: one open mission per robot, validated by the dispatcher against the robot's live status (battery for the trip included) and sent once with `execute_mission`; never retried. 409 `robot_busy` / `robot_offline` / `robot_unhealthy` / `robot_on_hold` (release it first) / `no_return_destination` / `robot_at_home`; 409 `not_supported` on real robots until B3 is resolved (`TACTILE_CHARGE_VIA_PARKING`).
+         * @description Plans a `parking` mission to the robot's return point (depot), e.g. after charging (once it reports IDLE at its charger) or after a stop left it on campus. Same rules as Charge: one open mission per robot, validated by the dispatcher against the robot's live status (battery for the trip included) and sent once with `execute_mission`; never retried. 409 `robot_busy` / `robot_offline` / `robot_unhealthy` / `robot_on_hold` (release it first) / `no_return_destination` / `robot_at_home`; 409 `not_supported` on real robots until B3 is resolved (`TACTILE_CHARGE_VIA_PARKING`).
          */
         post: operations["admin_send_robot_home"];
         delete?: never;
@@ -773,7 +773,7 @@ export interface paths {
         put?: never;
         /**
          * Close a mission the robot gives no answer about (records only)
-         * @description For a mission stuck in DISPATCHING, DISPATCHED or IN_PROGRESS: ABORTED with `resolved_by_admin`; its parcels go where `parcels_at_depot` says; the robot is put on hold until released. Nothing is sent to the robot and the mission is never resent. 409 `mission_not_running` (not in those states), `dispatch_in_progress` (claimed less than TELEMETRY_DISPATCH_RESOLVE_SECONDS ago), `robot_reports_mission` (telemetry shows the robot driving: use stop instead).
+         * @description For a mission stuck in DISPATCHING, DISPATCHED or IN_PROGRESS: ABORTED with `resolved_by_admin`; its parcels go where `parcels_at_depot` says; the robot is put on hold until released. Nothing is sent to the robot and the mission is never resent. 409 `mission_not_running` (not in those states), `dispatch_in_progress` (claimed less than TELEMETRY_DISPATCH_RESOLVE_SECONDS ago), `robot_reports_mission` (telemetry shows the robot driving, or reporting an error while still answering: stop it instead, or let telemetry give the mission up).
          */
         post: operations["admin_resolve_mission"];
         delete?: never;
@@ -793,7 +793,7 @@ export interface paths {
         put?: never;
         /**
          * Confirm the FAILED parcels of an aborted mission are back at the depot
-         * @description For a robot that never reported back at its return point (which would have done this by itself): its FAILED parcels go AT_DEPOT and are planned again, unless they reached the retry limit (D18: held). Parcels already moved on are left alone. Records only. 409 `mission_not_aborted`.
+         * @description For a robot that never reported back at its return point (which would have done this by itself): its FAILED parcels go AT_DEPOT and are planned again, unless they reached the retry limit (D18: held). Parcels already moved on are left alone. Records only. 409 `mission_not_aborted`, `robot_reports_mission` (the robot may still be driving with them: it brings them back itself), `parcels_not_settled` (the mission just ended; retry in a moment).
          */
         post: operations["admin_mission_parcels_back"];
         delete?: never;
@@ -1037,7 +1037,7 @@ export interface paths {
         };
         /**
          * Admin alerts, most recent first (default: not resolved)
-         * @description One alert per code and subject (the parcel, else the robot): while it is not resolved, raising it again only increases `count` and `last_at`.
+         * @description One alert per code and subject (the parcel, else the robot) until resolved: raising it again increases `count` and `last_at`, and reopens it (state `open`, pushed on the stream again) if it was acknowledged or concerns another mission.
          */
         get: operations["admin_list_alerts"];
         put?: never;
@@ -1359,7 +1359,8 @@ export interface components {
         AlertCode: "robot_offline" | "robot_error" | "battery_low" | "dispatch_failed" | "plan_rejected" | "unmatched_recipient" | "retry_limit_reached" | "event_handler_failed" | "planner_failed" | "mission_aborted" | "mission_stuck";
         /**
          * AlertEvent
-         * @description A new alert (not sent again when a deduplicated alert repeats).
+         * @description A new alert, or one reopened by a repeat (acknowledged before, or another mission).
+         *     Plain repeats of an open alert are not sent: replace by `alert.id`.
          */
         AlertEvent: {
             /**
@@ -1371,9 +1372,10 @@ export interface components {
         };
         /**
          * AlertOut
-         * @description One stored alert. While it is not resolved, the same code for the same subject (the
-         *     parcel, else the robot, else the failed event) only raises `count`: one alert per robot or
-         *     parcel and kind until an admin resolves it.
+         * @description One stored alert: at most one unresolved alert per kind and subject (the parcel, else
+         *     the robot, else the failed event) until an admin resolves it. Raising it again raises
+         *     `count`; it also reopens an acknowledged alert (and is pushed again), as does a repeat about
+         *     another mission (`mission_id` then shows the latest).
          */
         AlertOut: {
             /**

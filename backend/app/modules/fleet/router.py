@@ -124,7 +124,8 @@ async def charge_robot(robot_id: UUID, session: SessionDep, admin: AdminDep) -> 
     responses=error_responses(404, 409),
     summary="Send an idle robot back to its return point (moves the robot)",
     description="Plans a `parking` mission to the robot's return point (depot), e.g. after "
-    "charging or after a stop left it on campus. Same rules as Charge: one open mission per "
+    "charging (once it reports IDLE at its charger) or after a stop left it on campus. Same "
+    "rules as Charge: one open mission per "
     "robot, validated by the dispatcher against the robot's live status (battery for the trip "
     "included) and sent once with `execute_mission`; never retried. 409 `robot_busy` / "
     "`robot_offline` / `robot_unhealthy` / `robot_on_hold` (release it first) / "
@@ -243,7 +244,8 @@ RECOVERY_ADDED = "Admin mission recovery (P6): records only, never a robot comma
     "hold until released. Nothing is sent to the robot and the mission is never resent. 409 "
     "`mission_not_running` (not in those states), `dispatch_in_progress` (claimed less than "
     "TELEMETRY_DISPATCH_RESOLVE_SECONDS ago), `robot_reports_mission` (telemetry shows the "
-    "robot driving: use stop instead).",
+    "robot driving, or reporting an error while still answering: stop it instead, or let "
+    "telemetry give the mission up).",
     openapi_extra=reqs("AD-4", added=RECOVERY_ADDED),
 )
 async def resolve_mission(
@@ -263,7 +265,9 @@ async def resolve_mission(
     description="For a robot that never reported back at its return point (which would have "
     "done this by itself): its FAILED parcels go AT_DEPOT and are planned again, unless they "
     "reached the retry limit (D18: held). Parcels already moved on are left alone. Records "
-    "only. 409 `mission_not_aborted`.",
+    "only. 409 `mission_not_aborted`, `robot_reports_mission` (the robot may still be driving "
+    "with them: it brings them back itself), `parcels_not_settled` (the mission just ended; "
+    "retry in a moment).",
     openapi_extra=reqs("AD-1", "AD-4", added=RECOVERY_ADDED),
 )
 async def mission_parcels_back(

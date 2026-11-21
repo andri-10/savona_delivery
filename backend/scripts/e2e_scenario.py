@@ -102,6 +102,7 @@ class Scenario:
         self.passed: list[str] = []
         self.run_tag = uuid.uuid4().hex[:6]
         self.planner_mode = "?"
+        self.rearm: asyncio.Task[None] | None = None  # D18 step: re-arms a no-show
 
     # ---------- plumbing ----------
 
@@ -390,7 +391,7 @@ class Scenario:
         # as soon as its first visit failed, before planning can offer it again.
         for name in self.fakes:
             await self.fake(name, "POST", "/debug/no_show", params={"destination": b3.destination})
-        rearm = asyncio.create_task(self.rearm_no_show(admin, b3, robot_b3))
+        self.rearm = asyncio.create_task(self.rearm_no_show(admin, b3, robot_b3))
         self.log(f"B3 parcel on {robot_b3}: its customer will not come the first two times")
 
         async def all_out() -> bool:
@@ -433,7 +434,7 @@ class Scenario:
                 raise ScenarioFailed(f"{o.building}: {p['attempts']} attempts, expected 1")
         self.ok("B1, B2 (open shelves) and B4 (TR4 locked) DELIVERED on the first attempt")
 
-        await rearm
+        await self.rearm
         await self.retry_limit(admin, b3)
         p = await self.until("B3 parcel delivered on the third attempt", _bind(delivered, b3), 300)
         timeline = [t["state"] for t in (await self.mine(b3))["timeline"]]
@@ -669,6 +670,8 @@ async def run(cfg: Config) -> list[str]:
         try:
             return await scenario.run()
         finally:
+            if scenario.rearm is not None:
+                scenario.rearm.cancel()  # the scenario failed before awaiting it
             for name in scenario.fakes:  # leave the fakes as compose started them
                 await scenario.fake(name, "DELETE", "/debug/no_show")
 

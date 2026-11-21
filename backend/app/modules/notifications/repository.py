@@ -109,7 +109,18 @@ async def stream_entries_after(
 # ---------- alerts ----------
 
 
-async def upsert_alert(
+async def lock_unresolved_alert(
+    session: AsyncSession, code: AlertCode, subject: str
+) -> Alert | None:
+    return await session.scalar(
+        select(Alert)
+        .where(Alert.code == code, Alert.subject == subject, Alert.state != AlertState.resolved)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def insert_alert(
     session: AsyncSession,
     *,
     code: AlertCode,
@@ -120,35 +131,30 @@ async def upsert_alert(
     mission_id: uuid.UUID | None,
     event_id: int | None,
     at: datetime,
-) -> tuple[uuid.UUID, bool]:
-    """Insert, or count a repeat on the unresolved alert with the same code and subject (the
-    partial unique index makes concurrent raises meet on one row). Returns (id, new)."""
-    stmt = insert(Alert).values(
-        id=uuid.uuid4(),
-        code=code,
-        severity=severity,
-        subject=subject,
-        robot_id=robot_id,
-        parcel_id=parcel_id,
-        mission_id=mission_id,
-        event_id=event_id,
-        state=AlertState.open,
-        count=1,
-        first_at=at,
-        last_at=at,
+) -> uuid.UUID | None:
+    """A new open alert, or None if a concurrent raise created the unresolved one first (the
+    partial unique index): the caller then counts its repeat on that row."""
+    return await session.scalar(
+        insert(Alert)
+        .values(
+            id=uuid.uuid4(),
+            code=code,
+            severity=severity,
+            subject=subject,
+            robot_id=robot_id,
+            parcel_id=parcel_id,
+            mission_id=mission_id,
+            event_id=event_id,
+            state=AlertState.open,
+            count=1,
+            first_at=at,
+            last_at=at,
+        )
+        .on_conflict_do_nothing(
+            index_elements=["code", "subject"], index_where=text("state <> 'resolved'")
+        )
+        .returning(Alert.id)
     )
-    upsert = stmt.on_conflict_do_update(
-        index_elements=["code", "subject"],
-        index_where=text("state <> 'resolved'"),
-        set_={
-            "count": Alert.count + 1,
-            "last_at": at,
-            "mission_id": func.coalesce(stmt.excluded.mission_id, Alert.mission_id),
-            "updated_at": func.now(),
-        },
-    ).returning(Alert.id, Alert.count)
-    alert_id, count = (await session.execute(upsert)).one()
-    return alert_id, count == 1
 
 
 async def get_alert(session: AsyncSession, alert_id: uuid.UUID) -> Alert | None:

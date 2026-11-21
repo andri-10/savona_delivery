@@ -89,8 +89,9 @@ ALERTS_ADDED = "Alert dedupe and acknowledge/resolve (P6)"
     "",
     response_model=Page[AlertOut],
     summary="Admin alerts, most recent first (default: not resolved)",
-    description="One alert per code and subject (the parcel, else the robot): while it is not "
-    "resolved, raising it again only increases `count` and `last_at`.",
+    description="One alert per code and subject (the parcel, else the robot) until resolved: "
+    "raising it again increases `count` and `last_at`, and reopens it (state `open`, pushed on "
+    "the stream again) if it was acknowledged or concerns another mission.",
     openapi_extra=reqs("AD-1", "AD-4", added=ALERTS_ADDED),
 )
 async def list_alerts(

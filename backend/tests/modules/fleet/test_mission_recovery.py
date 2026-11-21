@@ -317,3 +317,62 @@ async def test_only_admins_recover_missions(client: AsyncClient, db_session: Asy
         assert res.status_code == 403
         res = await client.post(f"{MISSIONS}/{mission_id}/parcels-back", headers=headers)
         assert res.status_code == 403
+
+
+async def test_a_robot_reporting_an_error_while_still_answering_is_not_resolved(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    dispatcher: Dispatcher,
+    gateway_double: FakeGateway,
+    clock: FixedClock,
+) -> None:
+    """ERROR comes before the mission in telemetry: a robot whose cloud link flaps is ERROR
+    while it keeps driving, so its parcels are not released while it still answers."""
+    headers = await _admin(client, db_session)
+    mission_id, robot, _ = await delivery_mission(client, db_session)
+    robot_id = robot.id
+    await drain(dispatcher)
+    await db_session.execute(
+        update(Robot)
+        .where(Robot.id == robot_id)
+        .values(state=RobotState.ERROR, last_seen_at=clock.now())
+    )
+    await db_session.commit()
+
+    for body in ({"parcels_at_depot": True}, {"parcels_at_depot": False}):
+        res = await client.post(f"{MISSIONS}/{mission_id}/resolve", json=body, headers=headers)
+        assert res.status_code == 409 and res.json()["code"] == "robot_reports_mission"
+
+    clock.advance(timedelta(minutes=2))  # no answer since: as good as offline
+    res = await client.post(
+        f"{MISSIONS}/{mission_id}/resolve", json={"parcels_at_depot": False}, headers=headers
+    )
+    assert res.status_code == 200
+
+
+async def test_parcels_back_waits_for_a_robot_still_driving_and_for_the_mission_end(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    dispatcher: Dispatcher,
+    gateway_double: FakeGateway,
+) -> None:
+    headers = await _admin(client, db_session)
+    mission_id, robot_id = await _dispatched_then_lost(client, db_session, dispatcher)
+    res = await client.post(
+        f"{MISSIONS}/{mission_id}/resolve", json={"parcels_at_depot": False}, headers=headers
+    )
+    assert res.status_code == 200
+
+    # Before the worker applied the mission's end, the parcels are still "on board".
+    early = await client.post(f"{MISSIONS}/{mission_id}/parcels-back", headers=headers)
+    assert early.status_code == 409 and early.json()["code"] == "parcels_not_settled"
+    await drain(dispatcher)
+
+    # Back online and driving (e.g. sent home with its load): it brings them itself.
+    await _set_robot(db_session, robot_id, RobotState.RETURNING)
+    driving = await client.post(f"{MISSIONS}/{mission_id}/parcels-back", headers=headers)
+    assert driving.status_code == 409 and driving.json()["code"] == "robot_reports_mission"
+
+    await _set_robot(db_session, robot_id, RobotState.OFFLINE)
+    res = await client.post(f"{MISSIONS}/{mission_id}/parcels-back", headers=headers)
+    assert res.status_code == 200 and len(res.json()["parcel_ids"]) == 1

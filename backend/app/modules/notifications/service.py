@@ -3,6 +3,7 @@ in `handlers.py`; each one emits `NotificationCreated` (stream + optional email)
 
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -137,36 +138,68 @@ async def raise_alert(
     mission_id: uuid.UUID | None = None,
     event_id: int | None = None,
 ) -> bool:
-    """Store the alert, or count a repeat of the unresolved one for the same code and subject
-    (parcel, else robot, else event). Only a new alert reaches the admin stream. Returns
-    whether it was new."""
+    """Store the alert, or count a repeat on the unresolved one for the same code and subject
+    (parcel, else robot, else event). A repeat of an open alert about the same mission only
+    counts (no stream message: flapping robots); a repeat of an *acknowledged* alert, or one
+    about another mission, reopens it and is pushed again, so news is never swallowed by an
+    older alert. Returns whether the admins were told (stream)."""
     now = clock.now()
-    alert_id, new = await repo.upsert_alert(
-        session,
-        code=code,
-        severity=ALERT_SEVERITY[code],
-        subject=_subject(parcel_id, robot_id, event_id),
-        robot_id=robot_id,
-        parcel_id=parcel_id,
-        mission_id=mission_id,
-        event_id=event_id,
-        at=now,
-    )
-    if new:
-        outbox.add(
+    subject = _subject(parcel_id, robot_id, event_id)
+    for _ in range(3):  # a concurrent first raise: count on its row instead
+        alert = await repo.lock_unresolved_alert(session, code, subject)
+        if alert is not None:
+            news = alert.state is AlertState.acknowledged or (
+                mission_id is not None and mission_id != alert.mission_id
+            )
+            alert.count += 1
+            alert.last_at = now
+            alert.mission_id = mission_id or alert.mission_id
+            if alert.state is AlertState.acknowledged:
+                alert.state = AlertState.open
+                alert.acknowledged_at, alert.acknowledged_by = None, None
+            if news:
+                _announce(session, alert.id, code, now, parcel_id, robot_id, mission_id, event_id)
+            return news
+        alert_id = await repo.insert_alert(
             session,
-            AdminAlertRaised(
-                code=code.value,
-                severity=ALERT_SEVERITY[code],
-                at=now,
-                parcel_id=parcel_id,
-                robot_id=robot_id,
-                event_id=event_id,
-                alert_id=alert_id,
-                mission_id=mission_id,
-            ),
+            code=code,
+            severity=ALERT_SEVERITY[code],
+            subject=subject,
+            robot_id=robot_id,
+            parcel_id=parcel_id,
+            mission_id=mission_id,
+            event_id=event_id,
+            at=now,
         )
-    return new
+        if alert_id is not None:
+            _announce(session, alert_id, code, now, parcel_id, robot_id, mission_id, event_id)
+            return True
+    raise RuntimeError("alert upsert did not settle")
+
+
+def _announce(
+    session: AsyncSession,
+    alert_id: uuid.UUID,
+    code: AlertCode,
+    at: datetime,
+    parcel_id: uuid.UUID | None,
+    robot_id: uuid.UUID | None,
+    mission_id: uuid.UUID | None,
+    event_id: int | None,
+) -> None:
+    outbox.add(
+        session,
+        AdminAlertRaised(
+            code=code.value,
+            severity=ALERT_SEVERITY[code],
+            at=at,
+            parcel_id=parcel_id,
+            robot_id=robot_id,
+            event_id=event_id,
+            alert_id=alert_id,
+            mission_id=mission_id,
+        ),
+    )
 
 
 def alert_out(a: Alert) -> AlertOut:
