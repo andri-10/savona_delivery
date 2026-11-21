@@ -113,6 +113,9 @@ class Settings(BaseSettings):
     # A PLANNED mission never dispatched after this (its dispatch step failed): its parcels are
     # released back to the depot (never sent).
     telemetry_planned_timeout_seconds: float = Field(default=600, ge=60)
+    # Watchdog: a mission sent to a robot with no progress (claimed, started, a stop reached or
+    # left) for this long raises an admin alert. Never a robot command.
+    telemetry_mission_stuck_seconds: float = Field(default=900, ge=60)
     # rosbridge telemetry (subscribe only) next to /status polling: lan robots on
     # ROSBRIDGE_PORT, fake robots on their API port; never in cloud mode.
     rosbridge_enabled: bool = True

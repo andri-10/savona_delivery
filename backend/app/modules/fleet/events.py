@@ -196,6 +196,18 @@ class MissionDispatchFailed:
 
 
 @dataclass(frozen=True)
+class MissionStuck:
+    """Watchdog: no progress on a sent mission since `since` (admin alert only)."""
+
+    robot_id: uuid.UUID
+    mission_id: uuid.UUID
+    since: datetime
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
 class ParcelsBackAtDepot:
     """The robot is idle at its return point again: parcels held as FAILED after an aborted
     mission are physically back (D18) and can be planned again."""

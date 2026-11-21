@@ -173,6 +173,7 @@ class Mission(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     dispatch_uncertain: Mapped[bool] = mapped_column(default=False)
     stop_requested_at: Mapped[datetime | None]  # an admin's stop_mission was acknowledged
     loaded_at: Mapped[datetime | None]  # depot staff confirmed the shelves are loaded (B10)
+    stuck_alerted_at: Mapped[datetime | None]  # watchdog: alerted for no progress (P6)
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
 

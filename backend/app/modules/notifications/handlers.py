@@ -20,6 +20,7 @@ from app.modules.fleet.events import (
     MissionAborted,
     MissionDispatchFailed,
     MissionRejected,
+    MissionStuck,
     RobotArrivedAtStop,
     RobotError,
     RobotOffline,
@@ -401,3 +402,12 @@ async def alert_mission_aborted(
         else AlertCode.mission_aborted
     )
     await service.raise_alert(session, code, robot_id=event.robot_id, mission_id=event.mission_id)
+
+
+@handles(MissionStuck)
+async def alert_mission_stuck(
+    session: AsyncSession, event: MissionStuck, ctx: HandlerContext
+) -> None:
+    await service.raise_alert(
+        session, AlertCode.mission_stuck, robot_id=event.robot_id, mission_id=event.mission_id
+    )

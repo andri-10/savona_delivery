@@ -230,6 +230,29 @@ async def parcels_last_aborted_on(
     return list(rows)
 
 
+async def active_mission_progress(
+    session: AsyncSession,
+) -> list[tuple[uuid.UUID, datetime, datetime | None]]:
+    """(mission id, last progress, stuck_alerted_at) of every mission sent to a robot. Progress =
+    the latest of claimed, started, a stop reached or left."""
+    progress = func.coalesce(
+        func.greatest(  # ignores NULLs; a sent mission always has dispatch_claimed_at
+            Mission.dispatch_claimed_at,
+            Mission.started_at,
+            func.max(MissionStop.arrived_at),
+            func.max(MissionStop.left_at),
+        ),
+        Mission.created_at,
+    )
+    rows = await session.execute(
+        select(Mission.id, progress, Mission.stuck_alerted_at)
+        .outerjoin(MissionStop, MissionStop.mission_id == Mission.id)
+        .where(Mission.state.in_(ACTIVE_MISSION_STATES))
+        .group_by(Mission.id)
+    )
+    return [(mid, at, alerted) for mid, at, alerted in rows]
+
+
 async def parcels_whose_latest_mission_is(
     session: AsyncSession, mission_id: uuid.UUID
 ) -> list[uuid.UUID]:
