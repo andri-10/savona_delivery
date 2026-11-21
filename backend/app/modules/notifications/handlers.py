@@ -235,7 +235,7 @@ async def alert_unmatched_recipient(
         return
     parcel = await parcels_service.brief(session, event.parcel_id)
     if parcel is not None and parcel.customer_id is None:
-        service.raise_alert(session, AlertCode.unmatched_recipient, parcel_id=parcel.id)
+        await service.raise_alert(session, AlertCode.unmatched_recipient, parcel_id=parcel.id)
 
 
 @handles(NotificationCreated)
@@ -265,31 +265,35 @@ async def email_notification(
 async def alert_mission_rejected(
     session: AsyncSession, event: MissionRejected, ctx: HandlerContext
 ) -> None:
-    service.raise_alert(session, AlertCode.plan_rejected, robot_id=event.robot_id)
+    await service.raise_alert(
+        session, AlertCode.plan_rejected, robot_id=event.robot_id, mission_id=event.mission_id
+    )
 
 
 @handles(MissionDispatchFailed)
 async def alert_dispatch_failed(
     session: AsyncSession, event: MissionDispatchFailed, ctx: HandlerContext
 ) -> None:
-    service.raise_alert(session, AlertCode.dispatch_failed, robot_id=event.robot_id)
+    await service.raise_alert(
+        session, AlertCode.dispatch_failed, robot_id=event.robot_id, mission_id=event.mission_id
+    )
 
 
 @handles(RobotOffline)
 async def alert_robot_offline(
     session: AsyncSession, event: RobotOffline, ctx: HandlerContext
 ) -> None:
-    service.raise_alert(session, AlertCode.robot_offline, robot_id=event.robot_id)
+    await service.raise_alert(session, AlertCode.robot_offline, robot_id=event.robot_id)
 
 
 @handles(RobotError)
 async def alert_robot_error(session: AsyncSession, event: RobotError, ctx: HandlerContext) -> None:
-    service.raise_alert(session, AlertCode.robot_error, robot_id=event.robot_id)
+    await service.raise_alert(session, AlertCode.robot_error, robot_id=event.robot_id)
 
 
 @handles(BatteryLow)
 async def alert_battery_low(session: AsyncSession, event: BatteryLow, ctx: HandlerContext) -> None:
-    service.raise_alert(session, AlertCode.battery_low, robot_id=event.robot_id)
+    await service.raise_alert(session, AlertCode.battery_low, robot_id=event.robot_id)
 
 
 @handles(MissionAborted)
@@ -301,4 +305,4 @@ async def alert_mission_aborted(
         if event.reason == "dispatch_failed"
         else AlertCode.mission_aborted
     )
-    service.raise_alert(session, code, robot_id=event.robot_id)
+    await service.raise_alert(session, code, robot_id=event.robot_id, mission_id=event.mission_id)

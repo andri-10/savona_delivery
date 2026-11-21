@@ -41,6 +41,7 @@ export const ids = {
   notifications: { onItsWay: uuid("a4", 1), atDepot: uuid("a4", 2), delivered: uuid("a4", 3) },
   equipment: { pv: uuid("a5", 1), base: uuid("a5", 2), storage: uuid("a5", 3) },
   windows: { mon: uuid("a6", 1), wed: uuid("a6", 2), fri: uuid("a6", 3) },
+  alerts: { unmatched: uuid("a7", 1), battery: uuid("a7", 2) },
 } as const;
 
 // ---------- buildings & destinations (meters in the robot map frame) ----------
@@ -472,3 +473,38 @@ export const me: Record<"customer" | "courier" | "admin", Schemas["MeOut"]> = {
     customer: null, courier: null, created_at: at(-60 * 24 * 90),
   },
 };
+
+// ---------- admin alerts (one per code and parcel/robot until resolved) ----------
+
+export const alerts: Schemas["AlertOut"][] = [
+  {
+    id: ids.alerts.unmatched,
+    severity: "warning",
+    code: "unmatched_recipient",
+    message: "A parcel was entered for an email without a verified customer; it will not be delivered until that customer signs up and verifies.",
+    robot_id: null,
+    parcel_id: ids.parcels.unmatched,
+    mission_id: null,
+    state: "open",
+    count: 1,
+    at: at(-95),
+    last_at: at(-95),
+    acknowledged_at: null,
+    resolved_at: null,
+  },
+  {
+    id: ids.alerts.battery,
+    severity: "warning",
+    code: "battery_low",
+    message: "A robot's battery is low.",
+    robot_id: ids.robots.tr32,
+    parcel_id: null,
+    mission_id: null,
+    state: "acknowledged",
+    count: 2,
+    at: at(-50),
+    last_at: at(-20),
+    acknowledged_at: at(-45),
+    resolved_at: null,
+  },
+];

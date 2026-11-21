@@ -2,6 +2,7 @@
 in `handlers.py`; each one emits `NotificationCreated` (stream + optional email)."""
 
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,10 +12,12 @@ from app.core.clock import clock
 from app.core.errors import AppError
 from app.core.pagination import Page, PageParams
 from app.modules.notifications import repository as repo
-from app.modules.notifications.events import AdminAlertRaised, NotificationCreated
-from app.modules.notifications.models import Notification
+from app.modules.notifications.events import AdminAlertRaised, AlertUpdated, NotificationCreated
+from app.modules.notifications.models import Alert, Notification
 from app.modules.notifications.schemas import (
     AlertCode,
+    AlertOut,
+    AlertState,
     NotificationOut,
     NotificationPayload,
     NotificationType,
@@ -91,25 +94,152 @@ ALERT_SEVERITY = {
     AlertCode.event_handler_failed: "critical",
     AlertCode.mission_aborted: "warning",
     AlertCode.planner_failed: "critical",
+    AlertCode.mission_stuck: "critical",
+}
+
+ALERT_TEXT = {
+    AlertCode.robot_offline: "A robot stopped sending telemetry.",
+    AlertCode.robot_error: "A robot reports an error.",
+    AlertCode.battery_low: "A robot's battery is low.",
+    AlertCode.dispatch_failed: "A mission could not be sent to a robot.",
+    AlertCode.plan_rejected: "A delivery plan was rejected by validation.",
+    AlertCode.unmatched_recipient: "A parcel was entered for an email without a verified "
+    "customer; it will not be delivered until that customer signs up and verifies.",
+    AlertCode.retry_limit_reached: "A parcel reached the delivery retry limit. It stays at the "
+    "depot on hold: release it for another attempt or close it.",
+    AlertCode.event_handler_failed: "A background step failed repeatedly and was given up; "
+    "see the worker log.",
+    AlertCode.planner_failed: "The planner failed or timed out; nothing was planned. The next "
+    "trigger tries again.",
+    AlertCode.mission_aborted: "A mission was stopped or given up. Parcels on board stay FAILED "
+    "until the robot is back at its depot; check where the robot and its load are.",
+    AlertCode.mission_stuck: "A mission has made no progress for a long time. Check the robot; "
+    "stop it, or resolve the mission if the robot does not answer.",
 }
 
 
-def raise_alert(
+def _subject(parcel_id: uuid.UUID | None, robot_id: uuid.UUID | None, event_id: int | None) -> str:
+    if parcel_id is not None:
+        return f"parcel:{parcel_id}"
+    if robot_id is not None:
+        return f"robot:{robot_id}"
+    if event_id is not None:
+        return f"event:{event_id}"
+    return "global"
+
+
+async def raise_alert(
     session: AsyncSession,
     code: AlertCode,
     *,
     parcel_id: uuid.UUID | None = None,
     robot_id: uuid.UUID | None = None,
+    mission_id: uuid.UUID | None = None,
     event_id: int | None = None,
-) -> None:
-    outbox.add(
+) -> bool:
+    """Store the alert, or count a repeat of the unresolved one for the same code and subject
+    (parcel, else robot, else event). Only a new alert reaches the admin stream. Returns
+    whether it was new."""
+    now = clock.now()
+    alert_id, new = await repo.upsert_alert(
         session,
-        AdminAlertRaised(
-            code=code.value,
-            severity=ALERT_SEVERITY[code],
-            at=clock.now(),
-            parcel_id=parcel_id,
-            robot_id=robot_id,
-            event_id=event_id,
-        ),
+        code=code,
+        severity=ALERT_SEVERITY[code],
+        subject=_subject(parcel_id, robot_id, event_id),
+        robot_id=robot_id,
+        parcel_id=parcel_id,
+        mission_id=mission_id,
+        event_id=event_id,
+        at=now,
     )
+    if new:
+        outbox.add(
+            session,
+            AdminAlertRaised(
+                code=code.value,
+                severity=ALERT_SEVERITY[code],
+                at=now,
+                parcel_id=parcel_id,
+                robot_id=robot_id,
+                event_id=event_id,
+                alert_id=alert_id,
+                mission_id=mission_id,
+            ),
+        )
+    return new
+
+
+def alert_out(a: Alert) -> AlertOut:
+    return AlertOut(
+        id=a.id,
+        severity=a.severity,  # one of ALERT_SEVERITY's values
+        code=a.code,
+        message=ALERT_TEXT[a.code],
+        robot_id=a.robot_id,
+        parcel_id=a.parcel_id,
+        mission_id=a.mission_id,
+        state=a.state,
+        count=a.count,
+        at=a.first_at,
+        last_at=a.last_at,
+        acknowledged_at=a.acknowledged_at,
+        resolved_at=a.resolved_at,
+    )
+
+
+async def get_alert(session: AsyncSession, alert_id: uuid.UUID) -> AlertOut | None:
+    a = await repo.get_alert(session, alert_id)
+    return alert_out(a) if a else None
+
+
+async def list_alerts(
+    session: AsyncSession,
+    params: PageParams,
+    *,
+    states: Sequence[AlertState],
+    code: AlertCode | None = None,
+    robot_id: uuid.UUID | None = None,
+    parcel_id: uuid.UUID | None = None,
+) -> Page[AlertOut]:
+    rows, total = await repo.page_alerts(
+        session, params, states=states, code=code, robot_id=robot_id, parcel_id=parcel_id
+    )
+    return Page(items=[alert_out(a) for a in rows], total=total, page=params.page, size=params.size)
+
+
+def _alert_not_found() -> AppError:
+    return AppError("not_found", "Alert not found", 404)
+
+
+async def acknowledge_alert(
+    session: AsyncSession, alert_id: uuid.UUID, admin_id: uuid.UUID
+) -> AlertOut:
+    """Seen by an admin; repeats are still counted on it until it is resolved. Idempotent."""
+    a = await repo.lock_alert(session, alert_id)
+    if a is None:
+        raise _alert_not_found()
+    if a.state is AlertState.resolved:
+        raise AppError("alert_resolved", "The alert is already resolved", 409)
+    if a.state is AlertState.open:
+        a.state = AlertState.acknowledged
+        a.acknowledged_at, a.acknowledged_by = clock.now(), admin_id
+        outbox.add(session, AlertUpdated(alert_id=a.id))
+    return alert_out(a)
+
+
+async def resolve_alert(
+    session: AsyncSession, alert_id: uuid.UUID, admin_id: uuid.UUID
+) -> AlertOut:
+    """Done: the next occurrence opens a new alert. Idempotent. Changes no robot, mission or
+    parcel (the admin actions on those do that)."""
+    a = await repo.lock_alert(session, alert_id)
+    if a is None:
+        raise _alert_not_found()
+    if a.state is not AlertState.resolved:
+        now = clock.now()
+        if a.acknowledged_at is None:
+            a.acknowledged_at, a.acknowledged_by = now, admin_id
+        a.state = AlertState.resolved
+        a.resolved_at, a.resolved_by = now, admin_id
+        outbox.add(session, AlertUpdated(alert_id=a.id))
+    return alert_out(a)

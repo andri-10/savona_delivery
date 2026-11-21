@@ -908,7 +908,7 @@ async def _finish(
         run.error = error
         outbox.add(session, PlanningRunUpdated(run_id=run_id))
         if alert is not None and await _news(session, run):
-            notifications_service.raise_alert(session, alert)
+            await notifications_service.raise_alert(session, alert)
     logger.info(
         "Planning run %s: %s, %d mission(s), %d problem(s)",
         run_id,

@@ -1,14 +1,16 @@
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Row, func, select, update
+from sqlalchemy import Row, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.outbox import OutboxEvent
 from app.core.pagination import PageParams
-from app.modules.notifications.models import Notification, StreamEntry
+from app.modules.notifications.models import Alert, Notification, StreamEntry
+from app.modules.notifications.schemas import AlertCode, AlertState
 
 
 async def insert_notification(session: AsyncSession, values: dict[str, Any]) -> uuid.UUID | None:
@@ -102,3 +104,86 @@ async def stream_entries_after(
     else:
         query = query.where(StreamEntry.user_ids.contains([user_id]))
     return list((await session.execute(query)).all())
+
+
+# ---------- alerts ----------
+
+
+async def upsert_alert(
+    session: AsyncSession,
+    *,
+    code: AlertCode,
+    severity: str,
+    subject: str,
+    robot_id: uuid.UUID | None,
+    parcel_id: uuid.UUID | None,
+    mission_id: uuid.UUID | None,
+    event_id: int | None,
+    at: datetime,
+) -> tuple[uuid.UUID, bool]:
+    """Insert, or count a repeat on the unresolved alert with the same code and subject (the
+    partial unique index makes concurrent raises meet on one row). Returns (id, new)."""
+    stmt = insert(Alert).values(
+        id=uuid.uuid4(),
+        code=code,
+        severity=severity,
+        subject=subject,
+        robot_id=robot_id,
+        parcel_id=parcel_id,
+        mission_id=mission_id,
+        event_id=event_id,
+        state=AlertState.open,
+        count=1,
+        first_at=at,
+        last_at=at,
+    )
+    upsert = stmt.on_conflict_do_update(
+        index_elements=["code", "subject"],
+        index_where=text("state <> 'resolved'"),
+        set_={
+            "count": Alert.count + 1,
+            "last_at": at,
+            "mission_id": func.coalesce(stmt.excluded.mission_id, Alert.mission_id),
+            "updated_at": func.now(),
+        },
+    ).returning(Alert.id, Alert.count)
+    alert_id, count = (await session.execute(upsert)).one()
+    return alert_id, count == 1
+
+
+async def get_alert(session: AsyncSession, alert_id: uuid.UUID) -> Alert | None:
+    return await session.scalar(
+        select(Alert).where(Alert.id == alert_id).execution_options(populate_existing=True)
+    )
+
+
+async def lock_alert(session: AsyncSession, alert_id: uuid.UUID) -> Alert | None:
+    return await session.scalar(
+        select(Alert)
+        .where(Alert.id == alert_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def page_alerts(
+    session: AsyncSession,
+    params: PageParams,
+    *,
+    states: Sequence[AlertState],
+    code: AlertCode | None,
+    robot_id: uuid.UUID | None,
+    parcel_id: uuid.UUID | None,
+) -> tuple[list[Alert], int]:
+    query = select(Alert).where(Alert.state.in_(states))
+    if code is not None:
+        query = query.where(Alert.code == code)
+    if robot_id is not None:
+        query = query.where(Alert.robot_id == robot_id)
+    if parcel_id is not None:
+        query = query.where(Alert.parcel_id == parcel_id)
+    total = await session.scalar(select(func.count()).select_from(query.subquery()))
+    rows = await session.scalars(
+        query.order_by(Alert.last_at.desc(), Alert.id).offset(params.offset).limit(params.size)
+    )
+    return list(rows), int(total or 0)

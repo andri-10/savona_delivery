@@ -2,6 +2,7 @@
 import { HttpResponse } from "msw";
 
 import {
+  alerts,
   at,
   buildings,
   customerDetail,
@@ -261,6 +262,43 @@ export const adminHandlers = [
   http.get("/api/v1/admin/planning/kpis", ({ query, response }) =>
     response(200).json(kpis(query.get("from") ?? at(-60 * 12), query.get("to") ?? at(0))),
   ),
+
+  // ---- alerts (deduplicated per code and parcel/robot until resolved)
+  http.get("/api/v1/admin/alerts", ({ request, query, response }) => {
+    const states = query.getAll("state");
+    const wanted = states.length ? states : ["open", "acknowledged"];
+    const code = query.get("code");
+    const robotId = query.get("robot_id");
+    const parcelId = query.get("parcel_id");
+    const rows = alerts
+      .filter((a) => wanted.includes(a.state))
+      .filter((a) => !code || a.code === code)
+      .filter((a) => !robotId || a.robot_id === robotId)
+      .filter((a) => !parcelId || a.parcel_id === parcelId);
+    return response(200).json(paginate(rows, request.url));
+  }),
+  http.post("/api/v1/admin/alerts/{alert_id}/acknowledge", ({ params, response }) => {
+    const a = alerts.find((x) => x.id === params.alert_id);
+    if (!a) return response(404).json(notFound("Alert"));
+    if (a.state === "resolved") {
+      return response(409).json({ code: "alert_resolved", message: "The alert is already resolved", details: null });
+    }
+    if (a.state === "open") {
+      a.state = "acknowledged";
+      a.acknowledged_at = at(0);
+    }
+    return response(200).json(a);
+  }),
+  http.post("/api/v1/admin/alerts/{alert_id}/resolve", ({ params, response }) => {
+    const a = alerts.find((x) => x.id === params.alert_id);
+    if (!a) return response(404).json(notFound("Alert"));
+    if (a.state !== "resolved") {
+      a.acknowledged_at ??= at(0);
+      a.state = "resolved";
+      a.resolved_at = at(0);
+    }
+    return response(200).json(a);
+  }),
 
   // ---- live updates: robots on a mission move a little every 2 s
   http.get("/api/v1/admin/stream", () => {

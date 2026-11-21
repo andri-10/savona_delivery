@@ -117,6 +117,9 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | GET | `/admin/planning/runs/{run_id}` | Run with planner request/response, validation errors and missions | bearer | 200 | 401, 403, 404, 422 | AD-5 |
 | POST | `/admin/planning/trigger` | Queue a manual planning run (may move robots unless dry_run) | bearer | 202 | 401, 403, 422 | AD-5 |
 | GET | `/admin/planning/kpis` | KPIs over a period (default: today, at most 31 days) | bearer | 200 | 401, 403, 422 | AD-5 |
+| GET | `/admin/alerts` | Admin alerts, most recent first (default: not resolved) | bearer | 200 | 401, 403, 422 | AD-1, AD-4 |
+| POST | `/admin/alerts/{alert_id}/acknowledge` | Mark an alert as seen (it stays deduplicated until resolved) | bearer | 200 | 401, 403, 404, 409, 422 | AD-1 |
+| POST | `/admin/alerts/{alert_id}/resolve` | Close an alert: the next occurrence opens a new one | bearer | 200 | 401, 403, 404, 422 | AD-1 |
 | GET | `/admin/stream` | SSE: parcels, robots, missions, planning runs and alerts | stream token | 200 | 401, 403, 422 | AD-1, AD-4, AD-5 |
 
 ## System
@@ -138,10 +141,10 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | CU-3 | Customer is notified when the robot is about to depart | `GET /customer/notifications`<br>`POST /customer/notifications/{notification_id}/read`<br>`GET /customer/stream` |
 | CU-4 | Customer receives the access code for a closed compartment | `GET /customer/parcels/{parcel_id}/access-code`<br>`GET /customer/notifications` |
 | CU-5 | Customer enters/updates preferred delivery time windows | `GET /customer/time-windows`<br>`PUT /customer/time-windows` |
-| AD-1 | Parcel monitoring | `GET /admin/parcels`<br>`GET /admin/parcels/{parcel_id}`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/stream` |
+| AD-1 | Parcel monitoring | `GET /admin/parcels`<br>`GET /admin/parcels/{parcel_id}`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/alerts`<br>`POST /admin/alerts/{alert_id}/acknowledge`<br>`POST /admin/alerts/{alert_id}/resolve`<br>`GET /admin/stream` |
 | AD-2 | Customer monitoring | `GET /admin/customers`<br>`GET /admin/customers/{customer_id}`<br>`GET /admin/buildings`<br>`POST /admin/buildings`<br>`GET /admin/buildings/{building_id}`<br>`PATCH /admin/buildings/{building_id}`<br>`DELETE /admin/buildings/{building_id}` |
 | AD-3 | Energy (EMS) monitoring | `GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/charge`<br>`GET /admin/energy`<br>`PUT /admin/energy/settings` |
-| AD-4 | Fleet monitoring | `GET /admin/system`<br>`GET /admin/buildings`<br>`PATCH /admin/buildings/{building_id}`<br>`GET /admin/robots`<br>`GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/stop`<br>`POST /admin/robots/{robot_id}/charge`<br>`POST /admin/robots/{robot_id}/say`<br>`POST /admin/robots/{robot_id}/hold`<br>`POST /admin/robots/{robot_id}/release`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`POST /admin/missions/{mission_id}/loaded`<br>`GET /admin/destinations`<br>`GET /admin/destinations/sync`<br>`POST /admin/destinations/sync`<br>`GET /config/map`<br>`GET /admin/stream` |
+| AD-4 | Fleet monitoring | `GET /admin/system`<br>`GET /admin/buildings`<br>`PATCH /admin/buildings/{building_id}`<br>`GET /admin/robots`<br>`GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/stop`<br>`POST /admin/robots/{robot_id}/charge`<br>`POST /admin/robots/{robot_id}/say`<br>`POST /admin/robots/{robot_id}/hold`<br>`POST /admin/robots/{robot_id}/release`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`POST /admin/missions/{mission_id}/loaded`<br>`GET /admin/destinations`<br>`GET /admin/destinations/sync`<br>`POST /admin/destinations/sync`<br>`GET /config/map`<br>`GET /admin/alerts`<br>`GET /admin/stream` |
 | AD-5 | Planning monitoring | `GET /admin/system`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/planning/status`<br>`GET /admin/planning/runs`<br>`GET /admin/planning/runs/{run_id}`<br>`POST /admin/planning/trigger`<br>`GET /admin/planning/kpis`<br>`GET /admin/stream` |
 
 ## Additions beyond the outline §4 table
@@ -162,3 +165,6 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | GET | `/admin/destinations` | Needed to map buildings to destinations |
 | GET | `/config/map` | Map calibration (AGENTS.md frontend conventions) |
 | GET | `/admin/planning/status` | AD-5 asks for the current planning status |
+| GET | `/admin/alerts` | Alert dedupe and acknowledge/resolve (P6) |
+| POST | `/admin/alerts/{alert_id}/acknowledge` | Alert dedupe and acknowledge/resolve (P6) |
+| POST | `/admin/alerts/{alert_id}/resolve` | Alert dedupe and acknowledge/resolve (P6) |

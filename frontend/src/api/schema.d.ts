@@ -928,6 +928,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Admin alerts, most recent first (default: not resolved)
+         * @description One alert per code and subject (the parcel, else the robot): while it is not resolved, raising it again only increases `count` and `last_at`.
+         */
+        get: operations["admin_list_alerts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/alerts/{alert_id}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark an alert as seen (it stays deduplicated until resolved)
+         * @description Idempotent. 409 `alert_resolved` for a resolved alert.
+         */
+        post: operations["admin_acknowledge_alert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/alerts/{alert_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close an alert: the next occurrence opens a new one
+         * @description Idempotent. Only the alert changes: robots, missions and parcels have their own admin actions.
+         */
+        post: operations["admin_resolve_alert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/customer/stream": {
         parameters: {
             query?: never;
@@ -1182,8 +1242,11 @@ export interface components {
          * AlertCode
          * @enum {string}
          */
-        AlertCode: "robot_offline" | "robot_error" | "battery_low" | "dispatch_failed" | "plan_rejected" | "unmatched_recipient" | "retry_limit_reached" | "event_handler_failed" | "planner_failed" | "mission_aborted";
-        /** AlertEvent */
+        AlertCode: "robot_offline" | "robot_error" | "battery_low" | "dispatch_failed" | "plan_rejected" | "unmatched_recipient" | "retry_limit_reached" | "event_handler_failed" | "planner_failed" | "mission_aborted" | "mission_stuck";
+        /**
+         * AlertEvent
+         * @description A new alert (not sent again when a deduplicated alert repeats).
+         */
         AlertEvent: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -1192,8 +1255,18 @@ export interface components {
             type: "alert";
             alert: components["schemas"]["AlertOut"];
         };
-        /** AlertOut */
+        /**
+         * AlertOut
+         * @description One stored alert. While it is not resolved, the same code for the same subject (the
+         *     parcel, else the robot, else the failed event) only raises `count`: one alert per robot or
+         *     parcel and kind until an admin resolves it.
+         */
         AlertOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
             /**
              * Severity
              * @enum {string}
@@ -1210,10 +1283,49 @@ export interface components {
             /** Parcel Id */
             parcel_id?: string | null;
             /**
+             * Mission Id
+             * @description The mission concerned, when there is one
+             */
+            mission_id?: string | null;
+            state: components["schemas"]["AlertState"];
+            /**
+             * Count
+             * @description Times raised while unresolved
+             */
+            count: number;
+            /**
              * At
              * Format: date-time
+             * @description First raised
              */
             at: string;
+            /**
+             * Last At
+             * Format: date-time
+             * @description Last raised
+             */
+            last_at: string;
+            /** Acknowledged At */
+            acknowledged_at?: string | null;
+            /** Resolved At */
+            resolved_at?: string | null;
+        };
+        /**
+         * AlertState
+         * @enum {string}
+         */
+        AlertState: "open" | "acknowledged" | "resolved";
+        /**
+         * AlertUpdatedEvent
+         * @description An admin acknowledged or resolved an alert: replace it in lists by `alert.id`.
+         */
+        AlertUpdatedEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "alert.updated";
+            alert: components["schemas"]["AlertOut"];
         };
         /**
          * AssignedRobotOut
@@ -2013,6 +2125,17 @@ export interface components {
         Page_AdminParcelOut_: {
             /** Items */
             items: components["schemas"]["AdminParcelOut"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Size */
+            size: number;
+        };
+        /** Page[AlertOut] */
+        Page_AlertOut_: {
+            /** Items */
+            items: components["schemas"]["AlertOut"][];
             /** Total */
             total: number;
             /** Page */
@@ -7193,6 +7316,242 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_list_alerts: {
+        parameters: {
+            query?: {
+                /** @description Default: open and acknowledged */
+                state?: components["schemas"]["AlertState"][] | null;
+                code?: components["schemas"]["AlertCode"] | null;
+                robot_id?: string | null;
+                parcel_id?: string | null;
+                /** @description 1-based page number */
+                page?: number;
+                /** @description Items per page */
+                size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_AlertOut_"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_acknowledge_alert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alert_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_resolve_alert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alert_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertOut"];
+                };
             };
             /** @description Missing, invalid or expired credentials */
             401: {

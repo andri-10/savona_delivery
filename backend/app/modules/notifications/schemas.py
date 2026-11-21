@@ -65,15 +65,33 @@ class AlertCode(StrEnum):
     event_handler_failed = "event_handler_failed"  # a background step gave up after retries
     planner_failed = "planner_failed"  # the planner errored or timed out; nothing changed
     mission_aborted = "mission_aborted"  # stopped or given up; its parcels went back to the depot
+    mission_stuck = "mission_stuck"  # no progress past TELEMETRY_MISSION_STUCK_SECONDS (watchdog)
+
+
+class AlertState(StrEnum):
+    open = "open"
+    acknowledged = "acknowledged"  # an admin has seen it; still deduplicated until resolved
+    resolved = "resolved"
 
 
 class AlertOut(BaseModel):
+    """One stored alert. While it is not resolved, the same code for the same subject (the
+    parcel, else the robot, else the failed event) only raises `count`: one alert per robot or
+    parcel and kind until an admin resolves it."""
+
+    id: UUID
     severity: Literal["info", "warning", "critical"]
     code: AlertCode
     message: str = Field(description="Fixed text per code; never raw exception text")
     robot_id: UUID | None = None
     parcel_id: UUID | None = None
-    at: datetime
+    mission_id: UUID | None = Field(None, description="The mission concerned, when there is one")
+    state: AlertState
+    count: int = Field(description="Times raised while unresolved")
+    at: datetime = Field(description="First raised")
+    last_at: datetime = Field(description="Last raised")
+    acknowledged_at: datetime | None = None
+    resolved_at: datetime | None = None
 
 
 # SSE: the `event:` field equals `type`; `data:` is the whole JSON object below.
@@ -122,7 +140,16 @@ class PlanningRunEvent(BaseModel):
 
 
 class AlertEvent(BaseModel):
+    """A new alert (not sent again when a deduplicated alert repeats)."""
+
     type: Literal["alert"] = "alert"
+    alert: AlertOut
+
+
+class AlertUpdatedEvent(BaseModel):
+    """An admin acknowledged or resolved an alert: replace it in lists by `alert.id`."""
+
+    type: Literal["alert.updated"] = "alert.updated"
     alert: AlertOut
 
 
@@ -137,6 +164,7 @@ AdminStreamEvent = Annotated[
     | RobotPositionEvent
     | MissionUpdatedEvent
     | PlanningRunEvent
-    | AlertEvent,
+    | AlertEvent
+    | AlertUpdatedEvent,
     Field(discriminator="type"),
 ]

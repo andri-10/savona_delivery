@@ -53,12 +53,11 @@ from app.modules.identity import service as identity_service
 from app.modules.identity.schemas import Role
 from app.modules.notifications import repository as repo
 from app.modules.notifications import service
-from app.modules.notifications.events import AdminAlertRaised, NotificationCreated
+from app.modules.notifications.events import AdminAlertRaised, AlertUpdated, NotificationCreated
 from app.modules.notifications.schemas import (
     AdminParcelUpdatedEvent,
-    AlertCode,
     AlertEvent,
-    AlertOut,
+    AlertUpdatedEvent,
     MissionUpdatedEvent,
     NotificationCreatedEvent,
     ParcelRemovedEvent,
@@ -74,23 +73,6 @@ from app.modules.planning import views as planning_views
 from app.modules.planning.events import PlanningRunUpdated
 
 type SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
-
-ALERT_TEXT = {
-    AlertCode.robot_offline: "A robot stopped sending telemetry.",
-    AlertCode.robot_error: "A robot reports an error.",
-    AlertCode.battery_low: "A robot's battery is low.",
-    AlertCode.dispatch_failed: "A mission could not be sent to a robot.",
-    AlertCode.plan_rejected: "A delivery plan was rejected by validation.",
-    AlertCode.unmatched_recipient: "A parcel was entered for an email without a verified "
-    "customer; it will not be delivered until that customer signs up and verifies.",
-    AlertCode.retry_limit_reached: "A parcel reached the delivery retry limit.",
-    AlertCode.event_handler_failed: "A background step failed repeatedly and was given up; "
-    "see the worker log.",
-    AlertCode.planner_failed: "The planner failed or timed out; nothing was planned. The next "
-    "trigger tries again.",
-    AlertCode.mission_aborted: "A mission was stopped or given up. Parcels on board stay FAILED "
-    "until the robot is back at its depot; check where the robot and its load are.",
-}
 
 
 # ---------- worker side: publish ----------
@@ -151,7 +133,7 @@ async def _audience(session: AsyncSession, event: Any) -> tuple[bool, list[uuid.
             return True, await _customer_users(session, event.customer_id)
         case NotificationCreated():
             return False, [event.user_id]
-        case AdminAlertRaised():
+        case AdminAlertRaised() | AlertUpdated():
             return True, []
     return False, []
 
@@ -162,6 +144,7 @@ async def _audience(session: AsyncSession, event: Any) -> tuple[bool, list[uuid.
     ParcelRemoved,
     NotificationCreated,
     AdminAlertRaised,
+    AlertUpdated,
     RobotMoved,
     PlanningRunUpdated,
     *ROBOT_EVENTS,
@@ -222,20 +205,15 @@ async def render(session: AsyncSession, viewer: Viewer, event: Any) -> BaseModel
                 session, viewer.user_id, event.notification_id
             )
             return NotificationCreatedEvent(notification=notification) if notification else None
-        case AdminAlertRaised():
-            if not viewer.is_admin:
+        case AdminAlertRaised() | AlertUpdated():
+            if not viewer.is_admin or event.alert_id is None:  # None: stored before P6
                 return None
-            code = AlertCode(event.code)
-            return AlertEvent(
-                alert=AlertOut(
-                    severity=event.severity,  # one of ALERT_SEVERITY's values
-                    code=code,
-                    message=ALERT_TEXT[code],
-                    robot_id=event.robot_id,
-                    parcel_id=event.parcel_id,
-                    at=event.at,
-                )
-            )
+            alert = await service.get_alert(session, event.alert_id)
+            if alert is None:
+                return None
+            if isinstance(event, AlertUpdated):
+                return AlertUpdatedEvent(alert=alert)
+            return AlertEvent(alert=alert)
         case RobotMoved():
             if not viewer.is_admin and (
                 viewer.customer_id is None
@@ -281,6 +259,7 @@ events.register_event_types(
     ParcelRemoved,
     NotificationCreated,
     AdminAlertRaised,
+    AlertUpdated,
     RobotMoved,
     PlanningRunUpdated,
     *ROBOT_EVENTS,
