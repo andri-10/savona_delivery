@@ -298,6 +298,80 @@ async def test_a_planned_mission_that_was_never_dispatched_releases_its_parcels(
     assert state is ParcelState.AT_DEPOT
 
 
+async def test_a_delivery_waiting_for_its_loading_gets_the_longer_timeout(
+    client: AsyncClient, db_session: AsyncSession, telemetry: Telemetry
+) -> None:
+    """B10: staff may take a while to load; once confirmed, the dispatch timeout restarts."""
+    import dataclasses
+
+    from app.modules.fleet import service as fleet_service
+    from app.modules.fleet.models import RobotDestination
+    from app.modules.fleet.schemas import MissionType, Shelf
+    from tests.factories import make_building, make_robot, make_user
+    from tests.modules.notifications.helpers import parcel_at_depot
+
+    real = dataclasses.replace(telemetry, planned_timeout_s=600, loading_timeout_s=3600)
+    robot = await make_robot(db_session)
+    destination = await db_session.scalar(select(RobotDestination).limit(1))
+    assert destination is not None
+    customer = await make_user(db_session, building=await make_building(db_session))
+    parcel_id, _, _ = await parcel_at_depot(client, db_session, customer, code="WAIT-LOAD")
+    mission = await fleet_service.plan_mission(
+        db_session,
+        robot,
+        MissionType.delivery,
+        [fleet_service.PlannedStop(destination.id, Shelf.top, [uuid.UUID(parcel_id)])],
+    )
+    await db_session.commit()
+    mission_id = mission.id
+
+    async def age(**values: object) -> None:
+        await db_session.execute(update(Mission).where(Mission.id == mission_id).values(**values))
+        await db_session.commit()
+
+    await age(created_at=func.now() - timedelta(minutes=30))
+    assert await real.release_stale_planned() == 0  # still waiting for the staff
+    await age(loaded_at=func.now() - timedelta(minutes=5))
+    assert await real.release_stale_planned() == 0  # loaded 5 min ago: dispatch has time
+    await age(loaded_at=func.now() - timedelta(minutes=11))
+    assert await real.release_stale_planned() == 1
+
+
+async def test_an_unloaded_delivery_is_released_after_the_loading_timeout(
+    client: AsyncClient, db_session: AsyncSession, telemetry: Telemetry
+) -> None:
+    import dataclasses
+
+    from app.modules.fleet import service as fleet_service
+    from app.modules.fleet.models import RobotDestination
+    from app.modules.fleet.schemas import MissionType, Shelf
+    from tests.factories import make_building, make_robot, make_user
+    from tests.modules.notifications.helpers import parcel_at_depot
+
+    real = dataclasses.replace(telemetry, loading_timeout_s=3600)
+    robot = await make_robot(db_session)
+    destination = await db_session.scalar(select(RobotDestination).limit(1))
+    assert destination is not None
+    customer = await make_user(db_session, building=await make_building(db_session))
+    parcel_id, _, _ = await parcel_at_depot(client, db_session, customer, code="NEVER-LOADED")
+    mission = await fleet_service.plan_mission(
+        db_session,
+        robot,
+        MissionType.delivery,
+        [fleet_service.PlannedStop(destination.id, Shelf.top, [uuid.UUID(parcel_id)])],
+    )
+    await db_session.commit()
+    mission_id = mission.id
+    await db_session.execute(
+        update(Mission)
+        .where(Mission.id == mission_id)
+        .values(created_at=func.now() - timedelta(minutes=61))
+    )
+    await db_session.commit()
+
+    assert await real.release_stale_planned() == 1
+
+
 async def test_a_robot_error_is_reported_and_the_mission_given_up_if_it_lasts(
     run: Run, dispatcher: Dispatcher, db_session: AsyncSession
 ) -> None:

@@ -123,6 +123,9 @@ class Telemetry:
     sample_s: float = 10
     position_event_s: float = 1
     planned_timeout_s: float = 600
+    # B10: a delivery waiting for the staff's "loaded" is released only after this (None = no
+    # loading step: fake robots).
+    loading_timeout_s: float | None = None
     stuck_s: float = 900
     ros: RosbridgeHub | None = None  # rosbridge evidence (lan/fake robots), else polling only
     _memory: dict[uuid.UUID, _Memory] = field(default_factory=dict)
@@ -172,10 +175,15 @@ class Telemetry:
 
     async def release_stale_planned(self) -> int:
         """PLANNED missions whose dispatch step never ran or failed (it is retry=False) would
-        keep their parcels ASSIGNED forever. They were never sent: abort and release them."""
+        keep their parcels ASSIGNED forever. They were never sent: abort and release them. A
+        delivery still waiting for its loading confirmation (B10) gets `loading_timeout_s`."""
         async with self.sessions() as session:
             stale = await repo.planned_older_than(
-                session, timedelta(seconds=self.planned_timeout_s)
+                session,
+                timedelta(seconds=self.planned_timeout_s),
+                None
+                if self.loading_timeout_s is None
+                else timedelta(seconds=self.loading_timeout_s),
             )
         released = 0
         for mission_id in stale:

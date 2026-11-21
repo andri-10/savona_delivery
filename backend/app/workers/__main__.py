@@ -26,7 +26,10 @@ from app.core.logging import configure_logging
 from app.core.outbox import OUTBOX_CHANNEL
 from app.core.pg_listen import PgListener, asyncpg_dsn
 from app.modules.fleet.telemetry import Telemetry, rules_from
-from app.workers import handlers  # noqa: F401  # registers every event handler
+from app.workers import (
+    handlers,  # noqa: F401  # registers every event handler
+    healthcheck,
+)
 from app.workers.dispatcher import Dispatcher
 from app.workers.orchestrator import Orchestrator
 
@@ -134,6 +137,9 @@ async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -
         sample_s=settings.telemetry_sample_seconds,
         position_event_s=settings.telemetry_position_event_seconds,
         planned_timeout_s=settings.telemetry_planned_timeout_seconds,
+        loading_timeout_s=settings.dispatch_loading_timeout_seconds
+        if settings.loading_confirmation_required
+        else None,
         stuck_s=settings.telemetry_mission_stuck_seconds,
         ros=ros,
     )
@@ -163,6 +169,16 @@ async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -
             await lock_conn.close(timeout=5)
 
 
+async def _heartbeat(stop: asyncio.Event) -> None:
+    """Liveness for the container healthcheck (`app.workers.healthcheck`): the event loop runs."""
+    while not stop.is_set():
+        try:
+            healthcheck.beat()
+        except OSError as exc:
+            logger.warning("Cannot write the worker heartbeat (%s)", type(exc).__name__)
+        await _wait(stop, healthcheck.HEARTBEAT_S)
+
+
 async def _relay(source: asyncio.Event, target: asyncio.Event) -> None:
     await source.wait()
     target.set()
@@ -175,6 +191,7 @@ async def run() -> None:
         loop.add_signal_handler(sig, shutdown.set)
 
     dsn = asyncpg_dsn(get_settings().database_url)
+    heartbeat = asyncio.create_task(_heartbeat(shutdown))
     try:
         # A lost lock (DB restart, failover, killed connection) sends the worker back to
         # standby instead of ending the process: it takes the lock again when it can.
@@ -192,6 +209,7 @@ async def run() -> None:
             if not shutdown.is_set():
                 logger.warning("Worker lost its lock; back to standby")
     finally:
+        heartbeat.cancel()
         await dispose_engine()
         logger.info("Worker stopped")
 

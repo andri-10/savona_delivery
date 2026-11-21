@@ -165,6 +165,9 @@ class Settings(BaseSettings):
     # Missions wait for an admin's "loaded" confirmation before dispatch (blocker B10).
     # None = required with real robots, not with fake robots.
     dispatch_require_loaded: bool | None = None
+    # A delivery still waiting for that confirmation is released (never sent, parcels back to
+    # the depot) after this; once confirmed, TELEMETRY_PLANNED_TIMEOUT_SECONDS counts from then.
+    dispatch_loading_timeout_seconds: float = Field(default=3600, ge=600)
     # A robot is offered to the planner only after being IDLE (and healthy) this long.
     planning_idle_settle_seconds: float = Field(default=20, ge=0)
     # Run the planner again this often while parcels wait at the depot (windows open over time;
