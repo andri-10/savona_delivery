@@ -90,7 +90,7 @@ Approximation: the customer's **current** windows are used, because window chang
 | Field | Definition |
 |---|---|
 | `planning_runs` | Planning runs started in the period (any status, dry runs included). |
-| `planner_avg_ms` | Brief: "planner execution time". The mean `duration_ms` (snapshot + planner + checks + apply) of runs that **called the planner**: `SUCCEEDED`, `REJECTED`, and `FAILED` when the planner itself failed (error text starting with "planner"; an internal error before the call does not count). `SKIPPED` runs (no idle robot) never call it and are left out. Null when there are none. |
+| `planner_avg_ms` | Brief: "planner execution time". The mean `duration_ms` (snapshot + planner + checks + apply) of runs that **called the planner**: `SUCCEEDED` and `REJECTED` runs with a planner answer (a run that only sent a robot home from its charger is left out), and `FAILED` when the planner itself failed (error text starting with "planner"; an internal error before the call does not count). `SKIPPED` runs (no idle robot) never call it and are left out. Null when there are none. |
 
 The "last update" of the brief is `GET /admin/planning/status` (`last_update`, last run).
 

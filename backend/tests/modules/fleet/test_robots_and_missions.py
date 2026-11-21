@@ -97,7 +97,7 @@ def test_cloud_tokens_come_from_the_environment_only(monkeypatch: pytest.MonkeyP
         (RobotState.CHARGING, RobotState.IDLE, True),
         (RobotState.DELIVERING, RobotState.ERROR, True),
         (RobotState.ERROR, RobotState.IDLE, True),
-        (RobotState.IDLE, RobotState.RETURNING, False),
+        (RobotState.IDLE, RobotState.RETURNING, True),  # a parking trip home (P5)
         (RobotState.CHARGING, RobotState.DELIVERING, False),
         (RobotState.ERROR, RobotState.DELIVERING, False),
         (RobotState.RETURNING, RobotState.DELIVERING, False),

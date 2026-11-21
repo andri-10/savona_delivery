@@ -10,6 +10,10 @@ x-backend: &backend
     - path: .env
       required: false
   environment:
+    # Pinned: this file only ever drives the fake robots, whatever .env says. Real robots need
+    # the override file on purpose: docker compose -f docker-compose.yml -f docker-compose.real.yml
+    ROBOT_MODE: fake
+    FAKE_ROBOT_HOSTS: fake-robot-1,fake-robot-2,fake-robot-3
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-savona}:${POSTGRES_PASSWORD:-savona}@db:5432/${POSTGRES_DB:-savona}
     SMTP_HOST: mailpit
     SMTP_PORT: "1025"
@@ -28,6 +32,8 @@ x-backend: &backend
       condition: service_healthy
 
 x-fake-robot: &fake-robot
+  # REST API of the manual on :18080, plus a read-only rosbridge simulation (WebSocket on the
+  # same port, topics /<robot_id with "_">/battery_state, odom, input_at_waypoint/input).
   build: ./fake-robot
   image: savona-delivery/fake-robot:dev
   # Same campus map as `python -m app.seed`, so robots and backend agree on destinations.

@@ -219,12 +219,17 @@ async def _execute(
     snap = await _snapshot(sessions, gateway, settings, run_id)
     request_json = snap.request.model_dump(mode="json")
     if not any(r.state == "idle" for r in snap.robots.values()):
+        # Nobody to plan deliveries for; a robot charged at its charger may still go home.
+        home_ids, home_problems = await _home_trips(sessions, snap, set(), settings, run_id)
         await _finish(
             sessions,
             run_id,
             started,
-            status=PlanningRunStatus.SKIPPED,
+            status=PlanningRunStatus.SUCCEEDED if home_ids else PlanningRunStatus.SKIPPED,
             request=request_json,
+            problems=home_problems,
+            mission_ids=home_ids,
+            missions_planned=len(home_ids),
             unassigned=list(snap.parcels),
         )
         return
@@ -271,12 +276,16 @@ async def _execute(
             )
             created += charge_ids
             outcome.problems += charge_problems
+        busy = {rs.robot.id for rs, _ in outcome.accepted}
+        home_ids, home_problems = await _home_trips(sessions, snap, busy, settings, run_id)
+        created += home_ids
+        outcome.problems += home_problems
     else:
         assigned = {p for _, m in outcome.accepted for s in m.stops for p in s.parcel_ids}
 
-    if outcome.proposed == 0 and not charging:
+    if outcome.proposed == 0 and not charging and not created:
         status = PlanningRunStatus.SKIPPED
-    elif outcome.proposed and not outcome.accepted and not charging:
+    elif outcome.proposed and not outcome.accepted and not charging and not created:
         status = PlanningRunStatus.REJECTED
     else:
         status = PlanningRunStatus.SUCCEEDED
@@ -726,14 +735,122 @@ async def _send_to_charge(
             ):
                 problems.append(f"{rs.robot.name} (charge): stale_robot_busy")
                 continue
-            mission = await fleet_service.plan_mission(
-                session,
-                robot,
-                MissionType.parking,
-                [fleet_service.PlannedStop(c.id, None, [])],
-                planning_run_id=run_id,
-            )
+            try:
+                async with session.begin_nested():
+                    mission = await fleet_service.plan_mission(
+                        session,
+                        robot,
+                        MissionType.parking,
+                        [fleet_service.PlannedStop(c.id, None, [])],
+                        planning_run_id=run_id,
+                    )
+            except IntegrityError:  # another open mission appeared (unique index)
+                problems.append(f"{rs.robot.name} (charge): stale_robot_busy")
+                continue
             created.append(mission.id)
+    return created, problems
+
+
+# Charged "enough" to leave the charger: e_max(L) of the paper's Table I, minus this margin
+# (a real battery may stop a little short of its target).
+HOME_MARGIN_PCT = 2.0
+
+
+def charged_at_charger(rs: _RobotSnap, e_max_pct: float, settings: Settings) -> bool:
+    """IDLE (no longer charging) at its own charger with at least e_max(L): time to go home.
+    Below that it stays docked, so a robot that just arrived is never sent away uncharged."""
+    status, charger, home = rs.status, rs.charger, rs.return_point
+    if status is None or charger is None or home is None:
+        return False
+    if rs.robot.state is not RobotState.IDLE or rs.robot.on_hold:
+        return False
+    if not status.healthy or status.mission_in_progress or status.missing_safety_fields:
+        return False
+    at_charger = (
+        math.hypot(status.x - charger.x, status.y - charger.y)
+        <= settings.telemetry_charger_radius_m
+    )
+    at_home = math.hypot(status.x - home.x, status.y - home.y) <= settings.telemetry_return_radius_m
+    target = min(e_max_pct, settings.telemetry_charge_done_pct) - HOME_MARGIN_PCT
+    return at_charger and not at_home and status.battery_percentage >= target
+
+
+async def _home_trips(
+    sessions: SessionFactory,
+    snap: _Snapshot,
+    busy: set[uuid.UUID],
+    settings: Settings,
+    run_id: uuid.UUID,
+) -> tuple[list[uuid.UUID], list[str]]:
+    """Only in a real run (never a dry run) and only where parking trips are allowed (B3)."""
+    if not Limits.from_settings(settings).charge_via_parking:
+        return [], []
+    if not any(
+        charged_at_charger(rs, snap.request.energy.e_max_pct, settings)
+        for rs in snap.robots.values()
+    ):
+        return [], []
+    if (await _load_run(sessions, run_id)).dry_run:
+        return [], []
+    return await _send_home(sessions, snap, busy, settings, run_id)
+
+
+async def _send_home(
+    sessions: SessionFactory,
+    snap: _Snapshot,
+    busy: set[uuid.UUID],
+    settings: Settings,
+    run_id: uuid.UUID,
+) -> tuple[list[uuid.UUID], list[str]]:
+    """A robot charged at its charger goes back to its return point (a parking mission,
+    validated like any other; B3 gate as for charging), so it can take deliveries again."""
+    created: list[uuid.UUID] = []
+    problems: list[str] = []
+    limits = Limits.from_settings(settings)
+    e_max = snap.request.energy.e_max_pct
+    async with sessions() as session, session.begin():
+        for rs in snap.robots.values():
+            if rs.robot.id in busy or not charged_at_charger(rs, e_max, settings):
+                continue
+            home = rs.return_point
+            assert home is not None
+            plan = MissionPlan(
+                "parking",
+                [
+                    StopFacts(
+                        Destination(x=home.x, y=home.y, yaw=home.yaw, name=home.name),
+                        None,
+                        stale=home.stale,
+                    )
+                ],
+            )
+            refused = validate_mission(_robot_facts(rs), rs.status, plan, limits)
+            if refused:
+                problems += [f"{rs.robot.name} (home): {_describe(p)}" for p in refused]
+                continue
+            robot = await fleet_repo.lock_robot(session, rs.robot.id)
+            if (
+                robot is None
+                or robot.state is not RobotState.IDLE
+                or robot.on_hold
+                or await fleet_repo.open_mission_id(session, robot.id)
+            ):
+                problems.append(f"{rs.robot.name} (home): stale_robot_busy")
+                continue
+            try:
+                async with session.begin_nested():
+                    mission = await fleet_service.plan_mission(
+                        session,
+                        robot,
+                        MissionType.parking,
+                        [fleet_service.PlannedStop(home.id, None, [])],
+                        planning_run_id=run_id,
+                    )
+            except IntegrityError:  # another open mission appeared (unique index)
+                problems.append(f"{rs.robot.name} (home): stale_robot_busy")
+                continue
+            created.append(mission.id)
+            logger.info("Planning run %s sends %s home from its charger", run_id, robot.name)
     return created, problems
 
 

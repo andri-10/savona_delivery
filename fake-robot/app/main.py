@@ -2,8 +2,9 @@
 (docs/context/03-robots.md §4) on port 18080, backed by a simulation (`app/sim.py`).
 
 Only the manual's endpoints exist (`execute_mission`, `stop_mission`, `status`, `say`) plus the
-Directus-shaped `GET /items/Destination` of the cloud, and `/debug/*` for tests and demos (never
-used by backend code paths). Request bodies are strict: unknown fields are refused, like
+Directus-shaped `GET /items/Destination` of the cloud, a read-only rosbridge simulation on the
+WebSocket path `/` (`app/rosbridge.py`), and `/debug/*` for tests and demos (never used by
+backend code paths). Request bodies are strict: unknown fields are refused, like
 anything else outside the manual's API.
 """
 
@@ -15,12 +16,14 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, Query, Request, Response
+from fastapi import FastAPI, Query, Request, Response, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Destination, Settings, get_settings, load_destinations
+from app.rosbridge import Mode as RosbridgeMode
+from app.rosbridge import RosbridgeSim
 from app.sim import FakeRobot, MissionRefused
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -75,12 +78,16 @@ def create_app(settings: Settings | None = None, *, simulate: bool = True) -> Fa
     settings = settings or get_settings()
     robot = FakeRobot.create(settings, load_destinations(settings.destinations_file))
     offline = OfflineWindow()
+    ros = RosbridgeSim(robot, settings, offline=offline)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        task = asyncio.create_task(_simulate(robot, settings)) if simulate else None
+        tasks = [asyncio.create_task(ros.run())]
+        if simulate:
+            tasks.append(asyncio.create_task(_simulate(robot, settings)))
         yield
-        if task:
+        await ros.disconnect_all()
+        for task in tasks:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
@@ -91,6 +98,7 @@ def create_app(settings: Settings | None = None, *, simulate: bool = True) -> Fa
     )
     app.state.robot = robot
     app.state.offline = offline
+    app.state.rosbridge = ros
 
     @app.middleware("http")
     async def unreachable_while_offline(
@@ -140,17 +148,24 @@ def create_app(settings: Settings | None = None, *, simulate: bool = True) -> Fa
         logger.info("[%s] say: %s", settings.robot_id, body.message)
         return {"result": "ok"}
 
+    @app.websocket("/")
+    async def rosbridge(ws: WebSocket) -> None:
+        """rosbridge v2 (read-only topics; see app/rosbridge.py)."""
+        await ros.serve(ws)
+
     @app.get("/items/Destination")
     async def cloud_destinations() -> dict[str, list[dict[str, Any]]]:
         """The cloud's Directus listing (read-only), so cloud-mode code can be tested."""
         return {"data": [d.model_dump() for d in robot.known_destinations]}
 
     if settings.debug_endpoints:
-        _add_debug_routes(app, robot, offline)
+        _add_debug_routes(app, robot, offline, ros)
     return app
 
 
-def _add_debug_routes(app: FastAPI, robot: FakeRobot, offline: OfflineWindow) -> None:
+def _add_debug_routes(
+    app: FastAPI, robot: FakeRobot, offline: OfflineWindow, ros: RosbridgeSim
+) -> None:
     @app.post("/debug/tap")
     async def tap(body: TapIn | None = None) -> dict[str, bool]:
         """`{"code": ...}` in the body (never the URL, which lands in access logs)."""
@@ -227,11 +242,21 @@ def _add_debug_routes(app: FastAPI, robot: FakeRobot, offline: OfflineWindow) ->
     async def reset() -> dict[str, bool]:
         robot.reset()
         offline.until = 0.0
+        ros.replay_tap = False
+        await ros.set_mode("up")  # the record of refused ops is kept
         return {"reset": True}
+
+    @app.post("/debug/rosbridge")
+    async def rosbridge_mode(mode: RosbridgeMode, replay_tap: bool = False) -> dict[str, Any]:
+        """up | silent (stale topics, sockets open) | down (sockets closed, refused);
+        `replay_tap`: each new input subscription first gets one old tap (latched topic)."""
+        ros.replay_tap = replay_tap
+        await ros.set_mode(mode)
+        return ros.debug_state()
 
     @app.get("/debug/state")
     async def state() -> dict[str, Any]:
-        return robot.debug_state()
+        return {**robot.debug_state(), "rosbridge": ros.debug_state()}
 
 
 def _advance(robot: FakeRobot, seconds: float, chunk: float = 0.5) -> None:

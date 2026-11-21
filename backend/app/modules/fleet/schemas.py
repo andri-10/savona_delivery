@@ -208,18 +208,41 @@ class DestinationOut(BaseModel):
     building_id: UUID | None
     building_name: str | None
     synced_at: datetime | None = Field(description="Last pull from the Tactile cloud")
+    stale: bool = Field(
+        description="No longer on the Tactile cloud map: kept because something uses it; "
+        "planning and dispatch refuse it"
+    )
+
+
+class DestinationSyncStatus(StrEnum):
+    succeeded = "succeeded"
+    partial = "partial"  # some robots' listings failed: nothing was marked missing or deleted
+    failed = "failed"
 
 
 class DestinationSyncOut(BaseModel):
-    """A pull only: nothing is ever written to the Tactile cloud. `kind` and the building
-    mapping are local. Rows that vanished upstream are marked stale, never deleted while a
-    planned or running mission uses them."""
+    """A pull only: nothing is ever written to the Tactile cloud (`GET /items/Destination` with
+    each robot's token; fake robots serve the same listing). `kind` and the building mapping are
+    local. A destination that vanished upstream is deleted only when nothing refers to it; one
+    still used by a building, a robot (return/charging point) or any mission is kept and marked
+    `stale` (missing), so planning and dispatch refuse it."""
 
+    id: UUID
+    status: DestinationSyncStatus
+    started_at: datetime
+    synced_at: datetime = Field(description="When the sync finished")
     created: int
-    updated: int
+    updated: int = Field(description="Existing destinations whose pose changed or came back")
     unchanged: int
-    stale: int = Field(description="Destinations no longer in the cloud (kept, marked stale)")
-    synced_at: datetime
+    stale: int = Field(description="Missing upstream but still in use: kept, marked stale")
+    deleted: int = Field(description="Missing upstream and used nowhere: removed")
+    invalid: int = Field(description="Cloud items skipped (name empty or over 100 characters)")
+    conflicts: list[str] = Field(
+        description="Names two robots' listings disagree on (pose): left as they were"
+    )
+    sources_ok: int = Field(description="Robots whose listing was read")
+    sources_failed: int
+    error: str | None = Field(description="Why the sync failed (fixed text)")
 
 
 class MapConfigOut(BaseModel):

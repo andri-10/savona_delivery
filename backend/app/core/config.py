@@ -113,7 +113,19 @@ class Settings(BaseSettings):
     # A PLANNED mission never dispatched after this (its dispatch step failed): its parcels are
     # released back to the depot (never sent).
     telemetry_planned_timeout_seconds: float = Field(default=600, ge=60)
+    # rosbridge telemetry (subscribe only) next to /status polling: lan robots on
+    # ROSBRIDGE_PORT, fake robots on their API port; never in cloud mode.
     rosbridge_enabled: bool = True
+    rosbridge_port: int = Field(default=9090, ge=1, le=65535)
+    # A topic silent this long gives no evidence (polling decides alone).
+    rosbridge_stale_seconds: float = Field(default=10, ge=1, le=300)
+    rosbridge_reconnect_max_seconds: float = Field(default=30, ge=1, le=600)
+    # TODO(B8): a tap on input_at_waypoint/input confirms a stop the countdown timed out. None =
+    # fake robots only, until a field test shows the real topic fires on the customer's tap only
+    # (not on timeouts, the portal, or replayed on reconnect).
+    rosbridge_tap_confirms_stop: bool | None = None
+    # Taps arriving this soon after a (re)connect are ignored (a latched/replayed old message).
+    rosbridge_tap_grace_seconds: float = Field(default=5, ge=0, le=60)
 
     # mission validation (planning/validation.py)
     parcels_per_shelf: int = Field(default=1, ge=1, le=3)  # paper: one parcel per shelf
@@ -168,6 +180,7 @@ class Settings(BaseSettings):
         "cookie_secure",
         "planning_enabled",
         "dispatch_require_loaded",
+        "rosbridge_tap_confirms_stop",
         mode="before",
     )
     @classmethod
@@ -236,6 +249,12 @@ class Settings(BaseSettings):
             if self.planning_enabled is not None
             else (self.robot_mode == "fake")
         )
+
+    @property
+    def rosbridge_taps_confirm(self) -> bool:
+        if self.rosbridge_tap_confirms_stop is not None:
+            return self.rosbridge_tap_confirms_stop
+        return self.robot_mode == "fake"  # TODO(B8)
 
     @property
     def loading_confirmation_required(self) -> bool:

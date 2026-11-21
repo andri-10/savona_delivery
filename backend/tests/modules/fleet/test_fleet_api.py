@@ -6,6 +6,7 @@ from datetime import timedelta
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.robots.base import RobotRejected, RobotUnavailable
@@ -236,13 +237,87 @@ async def test_say_is_sent_once_and_failures_are_502(
     assert failing.said == ["Again"]
 
 
-async def test_charge_waits_for_phase_5(
-    client: AsyncClient, db_session: AsyncSession, admin: dict[str, str], gateway: StopRecorder
+async def test_charge_plans_one_parking_mission_that_dispatch_sends_through_go_charge(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    admin: dict[str, str],
+    gateway: StopRecorder,
+    dispatcher: Dispatcher,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.modules.fleet import handlers as fleet_handlers
+
+    monkeypatch.setattr(fleet_handlers, "gateway_provider", lambda: gateway)
     robot = await make_robot(db_session)
+    robot_id, robot_name = robot.id, robot.name
+
+    res = await client.post(f"{ROBOTS}/{robot_id}/charge", headers=admin)
+    again = await client.post(f"{ROBOTS}/{robot_id}/charge", headers=admin)
+
+    assert res.status_code == 202 and res.json()["action"] == "charge"
+    assert again.status_code == 409 and again.json()["code"] == "robot_busy"
+    assert gateway.sent == []  # the API never calls the robot itself
+    await drain(dispatcher)
+    assert gateway.charged == [robot_name]
+    db_session.expire_all()
+    missions = (await db_session.scalars(select(Mission).where(Mission.robot_id == robot_id))).all()
+    assert [(m.type.value, m.state) for m in missions] == [("parking", MissionState.DISPATCHED)]
+
+
+@pytest.mark.parametrize(
+    ("state", "on_hold", "code"),
+    [
+        (RobotState.OFFLINE, False, "robot_offline"),
+        (RobotState.ERROR, False, "robot_unhealthy"),
+        (RobotState.CHARGING, False, "robot_busy"),
+        (RobotState.DELIVERING, False, "robot_busy"),
+        (RobotState.IDLE, True, "robot_on_hold"),
+    ],
+)
+async def test_charge_refuses_robots_that_cannot_go(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    admin: dict[str, str],
+    gateway: StopRecorder,
+    state: RobotState,
+    on_hold: bool,
+    code: str,
+) -> None:
+    robot = await make_robot(db_session, state=state)
+    robot.on_hold = on_hold
+    await db_session.commit()
+
     res = await client.post(f"{ROBOTS}/{robot.id}/charge", headers=admin)
-    assert res.status_code == 501
+
+    assert res.status_code == 409 and res.json()["code"] == code
     assert gateway.sent == []
+
+
+async def test_charge_on_real_robots_waits_for_b3(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    admin: dict[str, str],
+    gateway: StopRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import get_settings
+    from app.modules.fleet import actions
+
+    lan = get_settings().model_copy(update={"robot_mode": "lan"})
+    monkeypatch.setattr(actions, "get_settings", lambda: lan)
+    robot = await make_robot(db_session)
+
+    res = await client.post(f"{ROBOTS}/{robot.id}/charge", headers=admin)
+
+    assert res.status_code == 409 and res.json()["code"] == "not_supported"
+    assert (await db_session.scalars(select(Mission))).all() == []
+
+
+async def test_charge_unknown_robot_is_404(
+    client: AsyncClient, admin: dict[str, str], gateway: StopRecorder
+) -> None:
+    res = await client.post(f"{ROBOTS}/{uuid.uuid4()}/charge", headers=admin)
+    assert res.status_code == 404
 
 
 # ---------- missions ----------

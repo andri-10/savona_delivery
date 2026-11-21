@@ -85,6 +85,16 @@ class TactileRestGateway:
         summary = f"{mission_type}: {' → '.join(d.name for d in destinations)}"
         await self._send(robot, "POST", "execute_mission", json=body, summary=summary)
 
+    async def go_charge(self, robot: RobotRef) -> None:
+        """TODO(B3): the API has no charge mission; a `parking` mission to the charging base is
+        the hypothesis (the robot docks on its AprilTag). Refused on real robots until
+        TACTILE_CHARGE_VIA_PARKING confirms it, before anything is sent."""
+        if self._mode != "fake" and not self._settings.tactile_charge_via_parking:
+            raise NotSupported("B3", "charging real robots by a parking mission is unconfirmed")
+        if robot.charging_destination is None:
+            raise MissionInvalid("the robot has no charging destination")
+        await self.execute_mission(robot, [robot.charging_destination], "parking")
+
     async def stop_mission(self, robot: RobotRef) -> None:
         await self._send(robot, "POST", "stop_mission", summary="stop")
 

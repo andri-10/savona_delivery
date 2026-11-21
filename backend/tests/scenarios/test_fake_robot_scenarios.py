@@ -9,6 +9,7 @@ deterministic. Never a real robot: fake mode refuses hosts outside FAKE_ROBOT_HO
 import os
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -395,3 +396,215 @@ async def test_a_stranded_dispatch_the_robot_did_get_is_confirmed(
     assert mission.state is MissionState.IN_PROGRESS and mission.dispatch_uncertain is False
     assert await scene.parcel(parcel) is ParcelState.OUT_FOR_DELIVERY
     assert (await scene.state())["missions_received"] == 1
+
+
+# ---------- rosbridge (P5): subscribe only, extra evidence, polling fallback ----------
+
+
+async def _with_rosbridge(scene: Scene, db_session: AsyncSession) -> Any:
+    import asyncio
+
+    from app.adapters.robots.tactile_rosbridge import RosbridgeHub
+
+    namespace = (await scene.state())["rosbridge"]["namespace"]
+    robot = await scene.robot()
+    robot.namespace = namespace
+    await db_session.commit()
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        fake_robot_hosts=LOCAL_FAKE_HOSTS,
+        rosbridge_enabled=True,
+        rosbridge_stale_seconds=5,
+    )
+    hub = RosbridgeHub(settings, now=scene.clock.now)
+    scene.telemetry.ros = hub
+    scene.telemetry.rules = replace(RULES, ros_taps_confirm=settings.rosbridge_taps_confirm)
+    await scene.poll()  # starts the link
+    for _ in range(100):
+        if len((await scene.state())["rosbridge"]["subscriptions"]) == 3:
+            break
+        await asyncio.sleep(0.1)
+    assert sorted((await scene.state())["rosbridge"]["subscriptions"]) == [
+        f"/{namespace}/battery_state",
+        f"/{namespace}/input_at_waypoint/input",
+        f"/{namespace}/odom",
+    ]
+    return hub
+
+
+async def test_a_tap_on_rosbridge_delivers_when_polling_saw_too_little(
+    scene: Scene, client: AsyncClient, db_session: AsyncSession
+) -> None:
+    import asyncio
+
+    hub = await _with_rosbridge(scene, db_session)
+    forbidden_before = (await scene.state())["rosbridge"]["forbidden_total"]
+    try:
+        parcel = await _parcel_for_b1(client, db_session)
+        mission_id = await scene.plan(parcel)
+        await scene.dispatch(mission_id)
+        await scene.tick(2)
+        await scene.tick(50)  # waiting at B1
+        scene.clock.advance(timedelta(seconds=6))  # the customer comes (past the tap grace)
+        assert (await scene.fake("/debug/tap"))["tapped"] is True
+        await scene.step(1)  # the robot leaves at once
+        await asyncio.sleep(0.5)  # the input message arrives on rosbridge
+        # Our next poll comes late: by the countdown alone this would be a timeout.
+        scene.clock.advance(timedelta(seconds=120))
+        await scene.poll()
+        await scene.tick(60)  # back at the depot
+
+        stops = (
+            await db_session.scalars(
+                select(MissionStop.outcome).where(
+                    MissionStop.mission_id == mission_id, MissionStop.seq == 1
+                )
+            )
+        ).all()
+        assert stops == [StopOutcome.CONFIRMED]
+        assert await scene.parcel(parcel) is ParcelState.DELIVERED
+        assert (await scene.state())["rosbridge"]["forbidden_total"] == forbidden_before
+    finally:
+        hub.close()
+
+
+async def test_a_tap_replayed_on_reconnect_never_delivers_b8(
+    scene: Scene, client: AsyncClient, db_session: AsyncSession
+) -> None:
+    import asyncio
+
+    hub = await _with_rosbridge(scene, db_session)
+    try:
+        parcel = await _parcel_for_b1(client, db_session)
+        mission_id = await scene.plan(parcel)
+        await scene.dispatch(mission_id)
+        await scene.tick(2)
+        await scene.tick(50)  # waiting at B1; nobody will come
+        scene.clock.advance(timedelta(seconds=1))
+        # The socket drops and comes back; the latched topic replays an old tap.
+        await scene.fake("/debug/rosbridge", mode="down", replay_tap=True)
+        for _ in range(50):
+            if (await scene.state())["rosbridge"]["clients"] == 0:
+                break
+            await asyncio.sleep(0.1)
+        await scene.fake("/debug/rosbridge", mode="up", replay_tap=True)
+        for _ in range(150):
+            if (await scene.state())["rosbridge"]["published"].get(
+                "input_at_waypoint/input", 0
+            ) and len((await scene.state())["rosbridge"]["subscriptions"]) == 3:
+                break
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(0.3)
+        await scene.tick(60)  # the countdown runs out, the robot leaves
+        await scene.tick(60)  # back at the depot
+
+        outcome = await db_session.scalar(
+            select(MissionStop.outcome).where(
+                MissionStop.mission_id == mission_id, MissionStop.seq == 1
+            )
+        )
+        assert outcome is StopOutcome.TIMED_OUT
+        assert await scene.parcel(parcel) is not ParcelState.DELIVERED
+    finally:
+        hub.close()
+
+
+async def test_rosbridge_down_or_silent_falls_back_to_polling(
+    scene: Scene, client: AsyncClient, db_session: AsyncSession
+) -> None:
+    import asyncio
+
+    hub = await _with_rosbridge(scene, db_session)
+    forbidden_before = (await scene.state())["rosbridge"]["forbidden_total"]
+    robot_ref = await fleet_service.robot_ref(db_session, await scene.robot())
+    try:
+        for _ in range(50):
+            if hub.reading(robot_ref, scene.clock.now()).charging is not None:  # type: ignore[union-attr]
+                break
+            await asyncio.sleep(0.1)
+        assert hub.reading(robot_ref, scene.clock.now()).connected is True  # type: ignore[union-attr]
+
+        await scene.fake("/debug/rosbridge", mode="silent")
+        scene.clock.advance(timedelta(seconds=6))  # past ROSBRIDGE_STALE_SECONDS
+        silent = hub.reading(robot_ref, scene.clock.now())
+        assert silent is not None and (silent.connected, silent.charging) == (True, None)
+
+        await scene.fake("/debug/rosbridge", mode="down")
+        for _ in range(50):
+            if not hub.reading(robot_ref, scene.clock.now()).connected:  # type: ignore[union-attr]
+                break
+            await asyncio.sleep(0.1)
+        assert hub.reading(robot_ref, scene.clock.now()).connected is False  # type: ignore[union-attr]
+
+        # Polling alone still runs a delivery (nobody comes: the countdown decides).
+        parcel = await _parcel_for_b1(client, db_session)
+        mission_id = await scene.plan(parcel)
+        await scene.dispatch(mission_id)
+        await scene.tick(2)
+        assert (await scene.mission(mission_id)).state is MissionState.IN_PROGRESS
+
+        await scene.fake("/debug/rosbridge", mode="up")
+        for _ in range(100):  # roslibpy reconnects and subscribes again by itself
+            if len((await scene.state())["rosbridge"]["subscriptions"]) == 3:
+                break
+            await asyncio.sleep(0.1)
+        assert len((await scene.state())["rosbridge"]["subscriptions"]) == 3
+        assert (await scene.state())["rosbridge"]["forbidden_total"] == forbidden_before
+    finally:
+        hub.close()
+
+
+# ---------- charging flow (P5, B3: allowed on fake robots) ----------
+
+
+async def test_charge_then_home_on_the_fake_robot_with_rosbridge(
+    scene: Scene, client: AsyncClient, db_session: AsyncSession, dispatcher: Dispatcher
+) -> None:
+    import asyncio
+
+    from app.modules.fleet.events import ChargingCompleted
+
+    hub = await _with_rosbridge(scene, db_session)
+    try:
+        await scene.fake("/debug/battery", pct=40)
+        await scene.poll()
+        robot = await scene.robot()
+        charger_id, home_id = robot.charging_destination_id, robot.return_destination_id
+        assert charger_id is not None and home_id is not None
+        to_charger = await fleet_service.plan_mission(
+            db_session, robot, MissionType.parking, [PlannedStop(charger_id, None, [])]
+        )
+        to_charger_id = to_charger.id
+        await db_session.commit()
+        await scene.dispatch(to_charger_id)  # through RobotGateway.go_charge
+        assert (await scene.state())["status"]["last_mission_type"] == "parking"
+
+        await scene.tick(2)
+        await scene.tick(10)  # docked
+        await asyncio.sleep(1.2)  # battery_state (charging) arrives on rosbridge
+        await scene.tick(2)
+        assert (await scene.mission(to_charger_id)).state is MissionState.COMPLETED
+        assert (await scene.robot()).state is RobotState.CHARGING
+
+        await scene.step(3600)  # full
+        await asyncio.sleep(1.2)
+        await scene.poll()
+        assert (await scene.robot()).state is RobotState.IDLE
+        assert await outbox_rows(db_session, ChargingCompleted.__name__)
+
+        robot = await scene.robot()
+        home = await fleet_service.plan_mission(
+            db_session, robot, MissionType.parking, [PlannedStop(home_id, None, [])]
+        )
+        home_mission_id = home.id
+        await db_session.commit()
+        await scene.dispatch(home_mission_id)
+        assert (await scene.robot()).state is RobotState.RETURNING
+        await scene.tick(2)
+        await scene.tick(10)
+        assert (await scene.mission(home_mission_id)).state is MissionState.COMPLETED
+        assert (await scene.robot()).state is RobotState.IDLE
+        assert (await scene.state())["missions_received"] == 2
+        assert (await scene.state())["rosbridge"]["forbidden_total"] == 0
+    finally:
+        hub.close()

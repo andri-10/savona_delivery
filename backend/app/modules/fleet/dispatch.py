@@ -8,8 +8,10 @@
     3. send      `execute_mission` exactly once, outside the claim/record transactions (the
                  worker's HandlerRun transaction stays open meanwhile; it holds no row the
                  dispatch needs)
+       (a `parking` mission to the robot's charger goes through `RobotGateway.go_charge`, B3)
     4. record    own committed transaction:
-                 2xx                          → DISPATCHED, robot DELIVERING / GOING_TO_CHARGE
+                 2xx                          → DISPATCHED, robot DELIVERING / GOING_TO_CHARGE /
+                                                 RETURNING (parking back to its return point)
                  4xx, or not sent at all      → ABORTED (dispatch_failed)
                  no answer / 5xx / any other  → stays DISPATCHING with `dispatch_uncertain`:
                                                  the robot may be driving; never resent
@@ -108,9 +110,12 @@ async def dispatch_mission(
 
     # 3. send exactly once
     try:
-        await gateway.execute_mission(
-            ref, claim.destinations, claim.mission_type, access_code=claim.access_code
-        )
+        if claim.mission_type == "parking" and claim.destinations == [ref.charging_destination]:
+            await gateway.go_charge(ref)  # the validated charger is what go_charge sends (B3)
+        else:
+            await gateway.execute_mission(
+                ref, claim.destinations, claim.mission_type, access_code=claim.access_code
+            )
         outcome: Outcome = "dispatched"
     except (RobotRejected, MissionInvalid):
         outcome = "failed"  # refused, or never left
@@ -240,11 +245,12 @@ async def _record(sessions: SessionFactory, mission_id: uuid.UUID, outcome: Outc
         if outcome == "dispatched":
             service.set_mission_state(mission, MissionState.DISPATCHED)
             mission.started_at = now
-            busy = (
-                RobotState.GOING_TO_CHARGE
-                if mission.type is MissionType.parking
-                else RobotState.DELIVERING
-            )
+            if mission.type is not MissionType.parking:
+                busy = RobotState.DELIVERING
+            elif await _ends_at_charger(session, mission.id, robot):
+                busy = RobotState.GOING_TO_CHARGE
+            else:
+                busy = RobotState.RETURNING  # back to its return point (e.g. after charging)
             if service.ROBOT_FLOW.can(robot.state, busy):
                 service.set_robot_state(session, robot, busy, now)  # else telemetry moved it
             outbox.add(
@@ -300,6 +306,11 @@ async def _flag_stranded_claim(sessions: SessionFactory, mission_id: uuid.UUID) 
         )
         logger.error("Mission %s: dispatch was interrupted; the robot may have it", mission_id)
         # Telemetry resolves it: running → DISPATCHED/IN_PROGRESS, idle past a timeout → ABORTED.
+
+
+async def _ends_at_charger(session: AsyncSession, mission_id: uuid.UUID, robot: Robot) -> bool:
+    stops = await repo.stops_of(session, mission_id)
+    return bool(stops) and stops[-1].destination_id == robot.charging_destination_id
 
 
 def _awaits_loading(mission: Mission) -> bool:

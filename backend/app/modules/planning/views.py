@@ -182,6 +182,8 @@ async def kpis(
         if r.duration_ms is not None
         and r.status in PLANNER_CALLED
         and not (r.status is PlanningRunStatus.FAILED and not (r.error or "").startswith("planner"))
+        # a run that only sent a robot home from its charger never asked the planner
+        and (r.status is PlanningRunStatus.FAILED or r.response is not None)
     ]
     return KpisOut(
         **{"from": start},

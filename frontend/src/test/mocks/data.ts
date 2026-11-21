@@ -64,13 +64,13 @@ const buildingName = (id: string) => buildings.find((b) => b.id === id)?.name ??
 
 const synced = at(-60 * 24);
 export const destinations: Schemas["DestinationOut"][] = [
-  { id: D.depot, name: "DEPOT", x: 0, y: 0, yaw: 0, kind: "parking", building_id: null, building_name: null, synced_at: synced },
-  { id: D.charger, name: "CHARGER_1", x: -2.5, y: 1.2, yaw: 3.14, kind: "charging", building_id: null, building_name: null, synced_at: synced },
-  { id: D.b1, name: "B1_ENTRANCE", x: 38.2, y: 10.4, yaw: 1.57, kind: "delivery", building_id: B.b1, building_name: buildingName(B.b1), synced_at: synced },
-  { id: D.b2, name: "B2_ENTRANCE", x: 70.5, y: 28.9, yaw: 0.7, kind: "delivery", building_id: B.b2, building_name: buildingName(B.b2), synced_at: synced },
-  { id: D.b3, name: "B3_ENTRANCE", x: 93.1, y: 16.0, yaw: 0, kind: "delivery", building_id: B.b3, building_name: buildingName(B.b3), synced_at: synced },
-  { id: D.b4, name: "B4_ENTRANCE", x: 58.7, y: 61.3, yaw: -1.57, kind: "delivery", building_id: B.b4, building_name: buildingName(B.b4), synced_at: synced },
-  { id: D.b5, name: "B5_SIDE_DOOR", x: 17.0, y: 47.5, yaw: 3.14, kind: "delivery", building_id: null, building_name: null, synced_at: synced },
+  { id: D.depot, name: "DEPOT", x: 0, y: 0, yaw: 0, kind: "parking", building_id: null, building_name: null, synced_at: synced, stale: false },
+  { id: D.charger, name: "CHARGER_1", x: -2.5, y: 1.2, yaw: 3.14, kind: "charging", building_id: null, building_name: null, synced_at: synced, stale: false },
+  { id: D.b1, name: "B1_ENTRANCE", x: 38.2, y: 10.4, yaw: 1.57, kind: "delivery", building_id: B.b1, building_name: buildingName(B.b1), synced_at: synced, stale: false },
+  { id: D.b2, name: "B2_ENTRANCE", x: 70.5, y: 28.9, yaw: 0.7, kind: "delivery", building_id: B.b2, building_name: buildingName(B.b2), synced_at: synced, stale: false },
+  { id: D.b3, name: "B3_ENTRANCE", x: 93.1, y: 16.0, yaw: 0, kind: "delivery", building_id: B.b3, building_name: buildingName(B.b3), synced_at: synced, stale: false },
+  { id: D.b4, name: "B4_ENTRANCE", x: 58.7, y: 61.3, yaw: -1.57, kind: "delivery", building_id: B.b4, building_name: buildingName(B.b4), synced_at: synced, stale: false },
+  { id: D.b5, name: "B5_SIDE_DOOR", x: 17.0, y: 47.5, yaw: 3.14, kind: "delivery", building_id: null, building_name: null, synced_at: synced, stale: false },
 ];
 
 const point = (destId: string): Schemas["PointOut"] => {

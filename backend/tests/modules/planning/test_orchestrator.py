@@ -709,6 +709,59 @@ async def test_auto_charge_on_real_robots_stays_closed_until_b3(world: World) ->
     assert await world.missions() == []
 
 
+# ---------- back home after charging (P5) ----------
+
+
+async def _idle_at_charger(world: World, name: str, battery: float) -> uuid.UUID:
+    robot_id = await world.robot(name)
+    charger = await world._dest("CHARGER_1")
+    world.gateway.statuses[name] = RobotStatus.model_validate(
+        IDLE_AT_DEPOT | {"x": charger.x, "y": charger.y, "battery_percentage": battery}
+    )
+    await world.trigger(PlanningTrigger.RobotIdle)
+    return robot_id
+
+
+async def test_a_charged_robot_at_its_charger_is_sent_home(world: World) -> None:
+    await _idle_at_charger(world, "tr3-a", battery=100.0)
+
+    run = await world.plan()
+    run_status, run_missions = run.status, list(run.mission_ids)
+
+    (mission,) = await world.missions()
+    assert mission.type is MissionType.parking and mission.state is MissionState.PLANNED
+    home = await world._dest("DEPOT")
+    stops = (
+        await world.session.scalars(select(MissionStop).where(MissionStop.mission_id == mission.id))
+    ).all()
+    assert [s.destination_id for s in stops] == [home.id]
+    assert run_status is PlanningRunStatus.SUCCEEDED and run_missions == [mission.id]
+    assert world.gateway.sent == []  # planning plans; dispatch sends
+
+
+async def test_a_robot_still_below_e_max_stays_at_its_charger(world: World) -> None:
+    await _idle_at_charger(world, "tr3-a", battery=50.0)
+
+    await world.plan()
+
+    assert await world.missions() == []
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{"robot_mode": "lan", "planning_enabled": True}, {"planning_enabled": False}],
+    ids=["real robots wait for B3", "dry run"],
+)
+async def test_no_trip_home_without_b3_or_in_a_dry_run(
+    world: World, settings: dict[str, Any]
+) -> None:
+    await _idle_at_charger(world, "tr3-a", battery=100.0)
+
+    await world.plan(**settings)
+
+    assert await world.missions() == []
+
+
 # ---------- triggers from events ----------
 
 

@@ -15,7 +15,7 @@ A web app (mobile-ready API) for robot-based last-mile parcel delivery on the Un
 ```
 backend/      FastAPI app (Python 3.12, uv)          → app/core, app/modules/*, app/adapters/*, app/workers/*
 frontend/     React + TS + Vite (pnpm)                → src/features/<role>/*, src/api (generated client)
-fake-robot/   FastAPI imitation of the Tactile robot REST API (one process per robot, port 18080+)
+fake-robot/   FastAPI imitation of the Tactile robot REST API + read-only rosbridge simulation (WebSocket on the same port; one process per robot, port 18080+)
 planner-mock/ FastAPI stand-in for the PhD student's planner (reference planner over HTTP, port 8100)
 docs/         context/, IMPLEMENTATION_OUTLINE.md, PROGRESS.md, kpis.md, planner-integration-guide.md, user-manual/, source/ (PDFs, git-ignored)
 scripts/      setup_zorin.sh (machine setup), dev helpers
@@ -48,6 +48,7 @@ docker-compose.yml
 | Frontend on mock data | `cd frontend && pnpm dev:mock` (MSW serves every endpoint from `src/test/mocks/`, no backend needed) |
 | Frontend checks | `cd frontend && pnpm lint && pnpm typecheck && pnpm test --run` |
 | Whole stack | `docker compose up --build` (web http://localhost:8080, API :8000, Mailpit :8025, fake robots :18081–18083) |
+| Real robots (only when a human asked for this exact action) | `docker compose -f docker-compose.yml -f docker-compose.real.yml up -d --build db mailpit backend worker frontend` (needs `ROBOT_MODE` lan or cloud in `.env` and `backend/config/robots.yaml`; README "Real robots"). Plain `docker compose` is pinned to `ROBOT_MODE=fake`. |
 
 Keep this table true. If you add or change a command, update it here.
 

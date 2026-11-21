@@ -14,6 +14,12 @@ Reading the manual's status (docs/context/03-robots.md §4):
 - the robot runs *our* mission when `current_mission_destinations` are our destination names;
 - finished: our route, index at the last destination, not occupied, not waiting, not aborted;
 - `last_mission_aborted`: stopped (on the robot, or by our `stop_mission`).
+
+rosbridge (`ros`, optional, LAN/fake robots with ROSBRIDGE_ENABLED) only *adds* evidence: a
+fresh `battery_state` tells charging from not charging, and (only with
+ROSBRIDGE_TAP_CONFIRMS_STOP, on by default for fake robots only, B8) the customer's tap on
+`input_at_waypoint/input` confirms a stop the countdown heuristic would have timed out. Without
+it (`ros` None, or its topics silent/stale) every decision is exactly the polling one.
 """
 
 import math
@@ -81,6 +87,19 @@ class RobotView:
 
 
 @dataclass(frozen=True)
+class RosView:
+    """What rosbridge adds to a reading (subscribe-only, `adapters/robots/tactile_rosbridge.py`).
+
+    `charging`: from a *fresh* `battery_state` (power_supply_status), None when unknown or stale.
+    `taps`: when `input_at_waypoint/input` messages arrived (our clock), most recent last.
+    `asked_at`: when this reading's `/status` was requested (taps after it are not counted)."""
+
+    charging: bool | None = None
+    taps: tuple[datetime, ...] = ()
+    asked_at: datetime | None = None
+
+
+@dataclass(frozen=True)
 class Rules:
     offline_after_s: float = 15
     give_up_s: float = 120
@@ -91,6 +110,9 @@ class Rules:
     charger_radius_m: float = 0.5
     robot_time_scale: float = 1
     return_radius_m: float = 1.0
+    # B8: a rosbridge tap may confirm a stop (ROSBRIDGE_TAP_CONFIRMS_STOP; fake robots only by
+    # default until the field test shows the topic fires on the customer's tap only).
+    ros_taps_confirm: bool = False
 
 
 # ---------- facts ----------
@@ -177,11 +199,13 @@ def interpret(
     at: datetime,
     mission: MissionView | None,
     rules: Rules,
+    ros: RosView | None = None,
 ) -> Interpretation:
-    """`curr` None: the robot did not answer this time."""
+    """`curr` None: the robot did not answer this time. `ros` None: polling only."""
     mission = mission if mission is not None and mission.active else None
     if curr is None:
         return _no_answer(prev, at, mission, rules)
+    ros = ros or RosView()
 
     out = Interpretation(robot_state=prev.state, battery_low_reported=prev.battery_low_reported)
     ours = mission is not None and _runs(curr, mission, rules)
@@ -190,7 +214,7 @@ def interpret(
     if not healthy and prev.state is not RobotState.ERROR:
         out.facts.append(Errored())
     if mission is not None:
-        _mission_progress(prev, curr, at, mission, ours, rules, out)
+        _mission_progress(prev, curr, at, mission, ours, rules, out, ros)
         given_up = (
             not healthy
             and prev.state is RobotState.ERROR
@@ -203,7 +227,9 @@ def interpret(
 
     ended = any(isinstance(f, Finished | Aborted) for f in out.facts)
     running = mission is not None and ours and not ended
-    out.robot_state = _robot_state(prev, curr, mission if running else None, rules, healthy)
+    out.robot_state = _robot_state(
+        prev, curr, mission if running else None, rules, healthy, ros.charging
+    )
     if (
         out.robot_state is RobotState.IDLE
         and not running
@@ -244,6 +270,7 @@ def _mission_progress(
     ours: bool,
     rules: Rules,
     out: Interpretation,
+    ros: RosView,
 ) -> None:
     if not ours:
         # The robot does not show our route: it never got it, or lost it.
@@ -271,12 +298,12 @@ def _mission_progress(
         reason = (
             AbortReason.stopped_by_admin if mission.stop_requested else AbortReason.stopped_on_robot
         )
-        _passed_stops(prev, curr, at, mission, rules, out, upto=index)
+        _passed_stops(prev, curr, at, mission, rules, out, ros, upto=index)
         out.facts.append(Aborted(reason))
         return
     if mission.state is not MissionState.IN_PROGRESS:
         out.facts.append(Confirmed())
-    _passed_stops(prev, curr, at, mission, rules, out, upto=index)
+    _passed_stops(prev, curr, at, mission, rules, out, ros, upto=index)
     stop = _stop(mission, index + 1)
     if (
         stop is not None
@@ -298,6 +325,7 @@ def _passed_stops(
     mission: MissionView,
     rules: Rules,
     out: Interpretation,
+    ros: RosView,
     *,
     upto: int,
 ) -> None:
@@ -307,31 +335,55 @@ def _passed_stops(
         if prev.last_seen_at
         else math.inf
     )
-    for stop in mission.stops:
-        if stop.is_return or stop.left or stop.seq - 1 >= upto:
-            continue
+    passed = [s for s in mission.stops if not (s.is_return or s.left or s.seq - 1 >= upto)]
+    for stop in passed:
         if not stop.arrived:
             out.facts.append(Arrived(stop.seq))
-        out.facts.append(Left(stop.seq, classify_stop_outcome(prev, stop, gap_robot_s, rules)))
+        outcome = classify_stop_outcome(prev, stop, gap_robot_s, rules)
+        # Several stops passed in one reading: a tap cannot be told apart between them.
+        alone = len(passed) == 1
+        if (
+            outcome is StopOutcome.TIMED_OUT
+            and alone
+            and rules.ros_taps_confirm
+            and _tapped(prev, stop, ros, at)
+        ):
+            outcome = StopOutcome.CONFIRMED
+        out.facts.append(Left(stop.seq, outcome))
 
 
-def classify_stop_outcome(
-    prev: RobotView, stop: StopView, gap_robot_s: float, rules: Rules
-) -> StopOutcome:
-    """TODO(B8): the real "customer tapped" signal is rosbridge `input_at_waypoint/input`
-    (P5). Polling heuristic until then, failing safe (a parcel is never wrongly DELIVERED; a
-    wrong TIMED_OUT only brings it back as FAILED):
-    - we saw the robot waiting at this stop in the previous reading: CONFIRMED if the countdown
-      still had more than LEFT_EARLY_S left when it moved on (robot time elapsed since then
-      subtracted, measured from the previous request's start so it is never underestimated);
-    - anything else (never seen waiting, a gap, a restart): TIMED_OUT."""
-    seen_waiting_here = (
+def _tapped(prev: RobotView, stop: StopView, ros: RosView, at: datetime) -> bool:
+    """B8: a rosbridge `input_at_waypoint/input` message (the customer tapped "go") arrived
+    while the robot went from *waiting at this stop* (seen in the previous reading) to past it:
+    after the previous request started, up to this reading's request. A stop we never saw the
+    robot wait at is never upgraded, so a tap at another stop or on the way cannot count."""
+    if not ros.taps or not _seen_waiting_at(prev, stop) or prev.last_seen_at is None:
+        return False
+    until = ros.asked_at or at
+    return any(prev.last_seen_at < t <= until for t in ros.taps)
+
+
+def _seen_waiting_at(prev: RobotView, stop: StopView) -> bool:
+    return (
         stop.arrived
         and prev.last_index == stop.seq - 1
         and prev.last_wait_s is not None
         and prev.last_wait_s > 0
     )
-    if seen_waiting_here:
+
+
+def classify_stop_outcome(
+    prev: RobotView, stop: StopView, gap_robot_s: float, rules: Rules
+) -> StopOutcome:
+    """TODO(B8): polling heuristic, failing safe (a parcel is never wrongly DELIVERED; a wrong
+    TIMED_OUT only brings it back as FAILED). With rosbridge and ROSBRIDGE_TAP_CONFIRMS_STOP, a
+    tap seen on `input_at_waypoint/input` also confirms the stop (`_tapped`); its meaning on the
+    real robot is still to be checked (B8):
+    - we saw the robot waiting at this stop in the previous reading: CONFIRMED if the countdown
+      still had more than LEFT_EARLY_S left when it moved on (robot time elapsed since then
+      subtracted, measured from the previous request's start so it is never underestimated);
+    - anything else (never seen waiting, a gap, a restart): TIMED_OUT."""
+    if _seen_waiting_at(prev, stop):
         assert prev.last_wait_s is not None
         left_with = prev.last_wait_s - gap_robot_s
         return StopOutcome.CONFIRMED if left_with > LEFT_EARLY_S else StopOutcome.TIMED_OUT
@@ -344,12 +396,14 @@ def _robot_state(
     mission: MissionView | None,
     rules: Rules,
     healthy: bool,
+    ros_charging: bool | None = None,
 ) -> RobotState:
     if not healthy:
         return RobotState.ERROR
     if mission is not None:
         if mission.type is MissionType.parking:
-            return RobotState.GOING_TO_CHARGE
+            to_charger = mission.end_point is not None and mission.end_point == prev.charger
+            return RobotState.GOING_TO_CHARGE if to_charger else RobotState.RETURNING
         last = len(mission.destinations) - 1
         return (
             RobotState.RETURNING
@@ -358,6 +412,11 @@ def _robot_state(
         )
     if curr.mission_in_progress:
         return RobotState.DELIVERING  # busy with a mission we did not send (screen, portal)
+    if ros_charging is not None:
+        # rosbridge battery_state (fresh): the robot's own charging flag decides.
+        if ros_charging and curr.battery_percentage < rules.charge_done_pct:
+            return RobotState.CHARGING
+        return RobotState.IDLE
     if _at_charger(prev, curr, rules) and curr.battery_percentage < rules.charge_done_pct:
         charging_before = prev.state in (RobotState.GOING_TO_CHARGE, RobotState.CHARGING)
         rising = prev.battery_pct is not None and curr.battery_percentage > prev.battery_pct

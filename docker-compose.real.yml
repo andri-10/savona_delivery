@@ -1,0 +1,33 @@
+# REAL ROBOTS. Only when a human asked for this exact action (AGENTS.md hard rule 1).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.real.yml up -d --build db mailpit backend worker frontend
+#
+# The default docker-compose.yml pins ROBOT_MODE=fake for the backend and the worker; only this
+# override lets them use ROBOT_MODE from .env (lan = the robots' REST API on the LAN + rosbridge
+# subscriptions; cloud = the Tactile cloud proxy, REST only). It refuses to start without it.
+#
+# Before using it (see README "Real robots"):
+# - .env: ROBOT_MODE=lan|cloud, real JWT_SECRET and FERNET_KEY (refused otherwise), the cloud
+#   tokens TACTILE_TOKEN_<NAME> for cloud mode or the destination sync (B7);
+# - backend/config/robots.yaml (git-ignored) with the robots' addresses and namespaces (B7);
+# - a database without fake-robot rows (robots are seeded once and never overwritten), e.g. a
+#   POSTGRES_DB of its own;
+# - what stays off until the blockers are answered: TR4 access codes (B1), charging by parking
+#   missions (TACTILE_CHARGE_VIA_PARKING, B3), PLANNING_ENABLED and DISPATCH_REQUIRE_LOADED (B10).
+# Do not start the fake robots with it; someone must be able to press the emergency stop.
+
+x-real-robots: &real-robots
+  ROBOT_MODE: ${ROBOT_MODE:?set ROBOT_MODE=lan or cloud in .env to use docker-compose.real.yml}
+  ROBOTS_CONFIG: /app/config/robots.yaml
+  TELEMETRY_ROBOT_TIME_SCALE: "1"  # real robots run in real time
+
+services:
+  backend:
+    environment: *real-robots
+    volumes:
+      - ./backend/config/robots.yaml:/app/config/robots.yaml:ro
+
+  worker:
+    environment: *real-robots
+    volumes:
+      - ./backend/config/robots.yaml:/app/config/robots.yaml:ro

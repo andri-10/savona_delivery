@@ -135,6 +135,9 @@ def validate_mission(
             # TODO(B3): unknown whether a parking mission to the charger docks a real robot.
             problems.append(Problem("charge_not_confirmed", "Charging real robots needs B3"))
         _check_parking(robot, plan, problems)
+        home_trip = plan.stops[-1].destination.name != robot.charging_destination
+        if home_trip and status is not None:
+            _check_battery(robot, status, plan, limits, problems)  # charging needs none
     else:
         _check_delivery(robot, plan, limits, problems)
         if status is not None:
@@ -175,9 +178,15 @@ def _check_robot(robot: RobotFacts, status: RobotStatus | None, out: list[Proble
 
 
 def _check_parking(robot: RobotFacts, plan: MissionPlan, out: list[Problem]) -> None:
-    if len(plan.stops) != 1 or plan.stops[0].destination.name != robot.charging_destination:
+    """Parking: to the robot's own charger (charging, B3), or from there back to its own return
+    point (the trip home after charging, also undocking, B3). Nowhere else."""
+    allowed = {robot.charging_destination, robot.return_destination} - {None}
+    if len(plan.stops) != 1 or plan.stops[0].destination.name not in allowed:
         out.append(
-            Problem("wrong_charging_destination", "A parking mission goes to the robot's charger")
+            Problem(
+                "wrong_charging_destination",
+                "A parking mission goes to the robot's charger or its return point",
+            )
         )
     if any(s.parcels for s in plan.stops):
         out.append(Problem("parcels_on_parking", "A parking mission carries no parcels"))

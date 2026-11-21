@@ -2,7 +2,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +10,7 @@ from app.core.pagination import PageParams
 from app.modules.fleet.models import (
     ACTIVE_MISSION_STATES,
     OPEN_MISSION_STATES,
+    DestinationSync,
     Mission,
     MissionStop,
     MissionStopParcel,
@@ -36,6 +37,46 @@ async def destinations_by_id(
 
 async def get_destination_by_name(session: AsyncSession, name: str) -> RobotDestination | None:
     return await session.scalar(select(RobotDestination).where(RobotDestination.name == name))
+
+
+async def all_destinations(session: AsyncSession) -> list[RobotDestination]:
+    return list(await session.scalars(select(RobotDestination).order_by(RobotDestination.name)))
+
+
+async def lock_destinations(
+    session: AsyncSession, ids: Sequence[uuid.UUID]
+) -> list[RobotDestination]:
+    rows = await session.scalars(
+        select(RobotDestination)
+        .where(RobotDestination.id.in_(ids))
+        .order_by(RobotDestination.id)
+        .with_for_update()
+    )
+    return list(rows)
+
+
+async def destinations_used_by_fleet(
+    session: AsyncSession, ids: Sequence[uuid.UUID]
+) -> set[uuid.UUID]:
+    """Destinations a robot (return/charging point) or any mission stop refers to."""
+    if not ids:
+        return set()
+    robots = await session.execute(
+        select(Robot.return_destination_id, Robot.charging_destination_id).where(
+            or_(Robot.return_destination_id.in_(ids), Robot.charging_destination_id.in_(ids))
+        )
+    )
+    used = {d for row in robots for d in row if d is not None}
+    stops = await session.scalars(
+        select(MissionStop.destination_id).where(MissionStop.destination_id.in_(ids)).distinct()
+    )
+    return (used | set(stops)) & set(ids)
+
+
+async def latest_destination_sync(session: AsyncSession) -> DestinationSync | None:
+    return await session.scalar(
+        select(DestinationSync).order_by(DestinationSync.started_at.desc()).limit(1)
+    )
 
 
 async def page_destinations(

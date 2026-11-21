@@ -1,6 +1,7 @@
 """Telemetry worker: reads `GET /status` of every robot, interprets it, records it.
 
-Read-only towards the robots: the only call here is `get_status`. Never `execute_mission`,
+Read-only towards the robots: the only call here is `get_status` (plus, with rosbridge, the
+subscribe-only `RosbridgeHub`: taps, charging flag, speed). Never `execute_mission`,
 `stop_mission` or `say`, and never a resend of an unanswered dispatch: a DISPATCHING mission is
 resolved from what the robot reports (running it → DISPATCHED/IN_PROGRESS; idle past
 TELEMETRY_DISPATCH_RESOLVE_SECONDS → ABORTED, parcels back to the depot, admin alert).
@@ -25,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.robots.base import RobotError as GatewayError
 from app.adapters.robots.base import RobotGateway, RobotStatus
+from app.adapters.robots.tactile_rosbridge import RosbridgeHub, RosReading
 from app.core import outbox
 from app.core.clock import clock
 from app.core.config import Settings
@@ -58,6 +60,7 @@ from app.modules.fleet.interpret import (
     Left,
     MissionView,
     RobotView,
+    RosView,
     Rules,
     StopView,
     WentOffline,
@@ -96,6 +99,7 @@ def rules_from(settings: Settings) -> Rules:
         charger_radius_m=settings.telemetry_charger_radius_m,
         robot_time_scale=settings.robot_time_scale,
         return_radius_m=settings.telemetry_return_radius_m,
+        ros_taps_confirm=settings.rosbridge_taps_confirm,
     )
 
 
@@ -116,6 +120,7 @@ class Telemetry:
     sample_s: float = 10
     position_event_s: float = 1
     planned_timeout_s: float = 600
+    ros: RosbridgeHub | None = None  # rosbridge evidence (lan/fake robots), else polling only
     _memory: dict[uuid.UUID, _Memory] = field(default_factory=dict)
 
     async def run(self, stop: asyncio.Event, poll_s: float) -> None:
@@ -148,7 +153,14 @@ class Telemetry:
             status = await self.gateway.get_status(ref)
         except GatewayError:
             status = None
-        return await self.apply(robot_id, status, clock.now(), started=started)
+        at = clock.now()
+        ros: RosReading | None = None
+        if self.ros is not None:
+            try:
+                ros = self.ros.reading(ref, at)
+            except Exception as exc:  # rosbridge is extra evidence: never blocks polling
+                logger.warning("rosbridge %s: no reading (%s)", ref.name, type(exc).__name__)
+        return await self.apply(robot_id, status, at, started=started, ros=ros)
 
     async def release_stale_planned(self) -> int:
         """PLANNED missions whose dispatch step never ran or failed (it is retry=False) would
@@ -186,9 +198,11 @@ class Telemetry:
         at: datetime,
         *,
         started: datetime | None = None,
+        ros: RosReading | None = None,
     ) -> Interpretation | None:
         """`at`: when the answer arrived; `started`: when it was asked for (stored as the
-        reading time, so the gap to the next reading is never underestimated, B8)."""
+        reading time, so the gap to the next reading is never underestimated, B8). `ros`: the
+        robot's rosbridge evidence, None when rosbridge is not used for it."""
         async with self.sessions() as session, session.begin():
             mission_id = await repo.active_mission_id(session, robot_id)
             mission = await repo.lock_mission(session, mission_id) if mission_id else None
@@ -198,9 +212,13 @@ class Telemetry:
             stops = await repo.stops_of(session, mission.id) if mission else []
             prev = await self._robot_view(session, robot)
             view = await self._mission_view(session, mission, stops) if mission else None
-            result = interpret(prev, status, at, view, self.rules)
+            ros_view = (
+                RosView(charging=ros.charging, taps=ros.taps, asked_at=started) if ros else None
+            )
+            result = interpret(prev, status, at, view, self.rules, ros_view)
             await self._apply_facts(session, robot, mission, stops, result, at)
-            moved = self._update_robot(robot, status, result, started or at)
+            speed = ros.speed_mps if ros else None
+            moved = self._update_robot(robot, status, result, started or at, speed)
             service.set_robot_state(session, robot, result.robot_state, at, observed=True)
             self._sample(session, robot, status, at)
             if moved:
@@ -374,15 +392,23 @@ class Telemetry:
             outbox.add(session, MissionConfirmed(mission_id=mission.id, robot_id=mission.robot_id))
 
     def _update_robot(
-        self, robot: Robot, status: RobotStatus | None, result: Interpretation, at: datetime
+        self,
+        robot: Robot,
+        status: RobotStatus | None,
+        result: Interpretation,
+        at: datetime,
+        ros_speed: float | None = None,
     ) -> bool:
-        """Store the reading (timestamped `at`); True when the live map needs a position event."""
+        """Store the reading (timestamped `at`); True when the live map needs a position event.
+        Speed: rosbridge odom when fresh, else estimated from the last two positions."""
         robot.battery_low_reported = result.battery_low_reported
         if status is None:
             return False
         if status.healthy:
             robot.last_healthy_at = at
-        if robot.last_seen_at is not None and robot.x is not None and robot.y is not None:
+        if ros_speed is not None:
+            robot.speed_mps = ros_speed
+        elif robot.last_seen_at is not None and robot.x is not None and robot.y is not None:
             dt = (at - robot.last_seen_at).total_seconds()
             dist = math.hypot(status.x - robot.x, status.y - robot.y)
             robot.speed_mps = round(dist / dt, 2) if dt > 0 else robot.speed_mps

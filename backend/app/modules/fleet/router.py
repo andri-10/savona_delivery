@@ -12,7 +12,7 @@ from app.core.db import SessionDep
 from app.core.errors import error_responses, not_implemented
 from app.core.pagination import Page, PageDep
 from app.modules.customers import service as customers_service
-from app.modules.fleet import actions, service, views
+from app.modules.fleet import actions, destination_sync, service, views
 from app.modules.fleet.schemas import (
     DestinationKind,
     DestinationOut,
@@ -99,16 +99,20 @@ async def stop_robot(
     status_code=status.HTTP_202_ACCEPTED,
     responses=error_responses(404, 409, 502),
     summary="Send an idle robot to its charging base (moves the robot)",
-    description="A `parking` mission to the robot's charging destination (blocker B3), "
-    "validated like every mission (planning/validation.py, parking branch: online, healthy, "
-    "own charging destination, `loop_mission` false). The robot is set to GOING_TO_CHARGE "
-    "under a per-robot lock before the call, so a double click cannot send two missions. "
-    "Never retried automatically. 409 `robot_busy` / `robot_offline` / `robot_unhealthy`; "
-    "409 `not_supported` on real robots until B3 is resolved.",
+    description="Plans a `parking` mission to the robot's charging destination (blocker B3) "
+    "under a per-robot lock; one open mission per robot, so a double click is a 409. The "
+    "worker's dispatcher validates it against the robot's live status like every mission "
+    "(planning/validation.py, parking branch: online, healthy, own charger, `loop_mission` "
+    "false) and sends it once through `RobotGateway.go_charge`; a refusal there aborts the "
+    "mission (`validation_failed`). Never retried automatically. 409 `robot_busy` / "
+    "`robot_offline` / `robot_unhealthy` / `robot_on_hold` / `no_charging_destination`; 409 "
+    "`not_supported` on real robots until B3 is resolved (`TACTILE_CHARGE_VIA_PARKING`). "
+    "Once charged (battery_state on rosbridge, else the battery heuristic) at e_max(L) or more, "
+    "planning sends the robot back to its return point.",
     openapi_extra=reqs("AD-3", "AD-4"),
 )
-async def charge_robot(robot_id: UUID) -> RobotActionOut:
-    raise not_implemented("5")
+async def charge_robot(robot_id: UUID, session: SessionDep, admin: AdminDep) -> RobotActionOut:
+    return await actions.charge_robot(session, robot_id, admin.id)
 
 
 @robots_router.post(
@@ -228,6 +232,7 @@ async def list_destinations(
                 building_id=mapped[d.id][0] if d.id in mapped else None,
                 building_name=mapped[d.id][1] if d.id in mapped else None,
                 synced_at=d.synced_at,
+                stale=d.stale,
             )
             for d in rows
         ],
@@ -240,12 +245,33 @@ async def list_destinations(
 @destinations_router.post(
     "/sync",
     response_model=DestinationSyncOut,
-    responses=error_responses(502),
+    responses=error_responses(409, 502),
     summary="Pull destinations from the Tactile cloud (read-only on the cloud)",
+    description="Reads `GET /items/Destination` with each robot's cloud token (fake robots: "
+    "their own listing) and never writes upstream. Creates new names, updates moved ones; a "
+    "destination gone from the cloud is deleted only if nothing uses it, else kept and marked "
+    "`stale`. A partial listing (a robot failed) never marks or deletes anything. 409 "
+    "`no_cloud_source` without any cloud token, 502 `cloud_unavailable` when no listing could "
+    "be read; failed syncs are recorded too (`GET /admin/destinations/sync`).",
     openapi_extra=reqs("AD-4"),
 )
-async def sync_destinations() -> DestinationSyncOut:
-    raise not_implemented("5")
+async def sync_destinations(
+    session: SessionDep, gateway: RobotGatewayDep, admin: AdminDep
+) -> DestinationSyncOut:
+    logger.info("Admin %s started a destination sync", admin.id)
+    return await destination_sync.sync_destinations(session, gateway, admin_id=admin.id)
+
+
+@destinations_router.get(
+    "/sync",
+    response_model=DestinationSyncOut,
+    responses=error_responses(404),
+    summary="Result of the last destination sync",
+    description="404 `no_sync_yet` before the first sync.",
+    openapi_extra=reqs("AD-4"),
+)
+async def last_destination_sync(session: SessionDep) -> DestinationSyncOut:
+    return await destination_sync.latest(session)
 
 
 @config_router.get(
