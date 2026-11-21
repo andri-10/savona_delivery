@@ -15,6 +15,7 @@ from app.modules.fleet.events import (
     MissionFinished,
     ParcelsBackAtDepot,
     RobotArrivedAtStop,
+    RobotHoldChanged,
     RobotStateChanged,
 )
 from app.modules.logistics.events import ParcelsArrived
@@ -54,3 +55,13 @@ async def plan_when_a_parcel_is_released(
 ) -> None:
     if not event.on_hold:
         await service.add_trigger(session, PlanningTrigger.ParcelReleased)
+
+
+@handles(RobotHoldChanged)
+async def plan_when_a_robot_is_released(
+    session: AsyncSession, event: RobotHoldChanged, ctx: HandlerContext
+) -> None:
+    """A released robot is available again (it is offered only if IDLE, settled and at its
+    depot, as always)."""
+    if not event.on_hold:
+        await service.add_trigger(session, PlanningTrigger.RobotIdle)

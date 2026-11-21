@@ -514,3 +514,21 @@ async def test_admins_confirm_a_planned_mission_is_loaded(
     await db_session.commit()
     late = await client.post(f"{MISSIONS}/{mission_id}/loaded", headers=admin)
     assert late.status_code == 409 and late.json()["code"] == "mission_not_planned"
+
+
+async def test_releasing_a_robot_asks_planning_to_run(
+    client: AsyncClient, db_session: AsyncSession, admin: dict[str, str], dispatcher: Dispatcher
+) -> None:
+    """A robot released after a recovery should not wait for the periodic rescan."""
+    from app.modules.planning.models import PlanningTriggerRow
+
+    robot_id = (await make_robot(db_session)).id
+    await client.post(f"{ROBOTS}/{robot_id}/hold", headers=admin, json={"reason": "check"})
+    await drain(dispatcher)
+    assert list(await db_session.scalars(select(PlanningTriggerRow.kind))) == []
+
+    await client.post(f"{ROBOTS}/{robot_id}/release", headers=admin)
+    await drain(dispatcher)
+
+    db_session.expire_all()
+    assert list(await db_session.scalars(select(PlanningTriggerRow.kind))) == ["RobotIdle"]
