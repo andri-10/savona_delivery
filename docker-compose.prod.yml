@@ -1,0 +1,147 @@
+# PRODUCTION / hosted demo. Standalone file (not an override of docker-compose.yml):
+#
+#   cp .env.production.example .env.production      # then fill it in (every line is documented)
+#   docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+#   docker compose --env-file .env.production -f docker-compose.prod.yml --profile demo up -d --build   # + fake robots
+#
+# Services: db, backend (API + migrations), worker, frontend (nginx: static files + /api proxy).
+# No Mailpit (a real SMTP server or NOTIFY_EMAIL=off), no planner-mock (PLANNER_MODE=reference,
+# or http with PLANNER_URL = the real planner). Only nginx publishes a port, on 127.0.0.1 by
+# default for a TLS proxy on the same host (docs/deploy.md).
+#
+# Robots: pinned to ROBOT_MODE=fake. The hosted demo always runs the fake robots (profile
+# "demo"; never published, their /debug endpoints have no auth). Real robots are reachable only
+# on the campus LAN and need the override on purpose, when a human decided so:
+#   docker compose --env-file .env.production -f docker-compose.prod.yml -f docker-compose.real.yml up -d --build
+# (APP_ENV=prod refuses ROBOT_MODE=lan|cloud without it.)
+
+name: savona-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-hardening: &hardening
+  restart: unless-stopped
+  logging: *logging
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-app: &app
+  <<: *hardening
+  build: ./backend
+  image: savona-delivery/backend:prod
+  env_file:
+    - path: .env.production
+      required: true
+  environment:
+    APP_ENV: prod
+    # Pinned like docker-compose.yml: only docker-compose.real.yml can change it.
+    ROBOT_MODE: fake
+    FAKE_ROBOT_HOSTS: fake-robot-1,fake-robot-2,fake-robot-3
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?set POSTGRES_USER in .env.production}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.production}@db:5432/${POSTGRES_DB:?set POSTGRES_DB in .env.production}
+    # The fake robots' clock speed, so telemetry reads their countdowns right (fake mode only).
+    TELEMETRY_ROBOT_TIME_SCALE: ${FAKE_ROBOT_TIME_SCALE:-10}
+    # X-Forwarded-For is trusted only from nginx (private docker addresses); :8000 is never
+    # published.
+    FORWARDED_ALLOW_IPS: "172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
+  read_only: true
+  tmpfs:
+    - /tmp
+  depends_on:
+    db:
+      condition: service_healthy
+
+x-fake-robot: &fake-robot
+  <<: *hardening
+  build: ./fake-robot
+  image: savona-delivery/fake-robot:prod
+  profiles: ["demo"]
+  read_only: true
+  volumes:
+    - ./backend/app/seed_data/campus_map.json:/data/campus_map.json:ro
+  # No ports: only the worker reaches them (their /debug endpoints have no auth).
+
+services:
+  db:
+    <<: *hardening
+    image: postgres:16.15-trixie@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657
+    # The official entrypoint starts as root, then drops to the postgres user.
+    cap_drop: []
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env.production}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.production}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env.production}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # No ports: backups with `docker compose ... exec db pg_dump` (docs/deploy.md).
+
+  backend:
+    <<: *app
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.workers"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers.healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  frontend:
+    <<: *hardening
+    build: ./frontend
+    image: savona-delivery/frontend:prod
+    # nginx-unprivileged needs no capability (port 8080, user 101).
+    environment:
+      # The proxy in front (Caddy / cloudflared on the host reaching the published port) whose
+      # X-Forwarded-For nginx believes. Default: the docker bridge gateways (docs/deploy.md).
+      NGINX_REAL_IP_FROM: ${NGINX_REAL_IP_FROM:-172.16.0.0/12}
+    ports:
+      - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  fake-robot-1:
+    <<: *fake-robot
+    environment:
+      ROBOT_ID: tr3-1
+      ROBOT_MODEL: TR3
+      DESTINATIONS_FILE: /data/campus_map.json
+      CHARGING_DESTINATION: CHARGER_1
+      TIME_SCALE: ${FAKE_ROBOT_TIME_SCALE:-10}
+
+  fake-robot-2:
+    <<: *fake-robot
+    environment:
+      ROBOT_ID: tr3-2
+      ROBOT_MODEL: TR3
+      DESTINATIONS_FILE: /data/campus_map.json
+      CHARGING_DESTINATION: CHARGER_2
+      TIME_SCALE: ${FAKE_ROBOT_TIME_SCALE:-10}
+
+  fake-robot-3:
+    <<: *fake-robot
+    environment:
+      ROBOT_ID: tr4-1
+      ROBOT_MODEL: TR4
+      DESTINATIONS_FILE: /data/campus_map.json
+      CHARGING_DESTINATION: CHARGER_3
+      TIME_SCALE: ${FAKE_ROBOT_TIME_SCALE:-10}
+
+volumes:
+  db-data:

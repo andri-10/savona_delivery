@@ -1,6 +1,8 @@
 # REAL ROBOTS. Only when a human asked for this exact action (AGENTS.md hard rule 1).
 #
 #   docker compose -f docker-compose.yml -f docker-compose.real.yml up -d --build db mailpit backend worker frontend
+# or on top of the production file (no Mailpit; APP_ENV=prod refuses lan/cloud without this file):
+#   docker compose --env-file .env.production -f docker-compose.prod.yml -f docker-compose.real.yml up -d --build
 #
 # The default docker-compose.yml pins ROBOT_MODE=fake for the backend and the worker; only this
 # override lets them use ROBOT_MODE from .env (lan = the robots' REST API on the LAN + rosbridge
