@@ -103,16 +103,14 @@ Roles: operator (laptop), robot person (emergency stop), note taker.
       destinations are listed; the seed's demo destinations (DEPOT, CHARGER_n, B*_ENTRANCE) are
       `stale` (kept only while something uses them).
 - [ ] **Each robot's return point and charger must be real destinations** before anything
-      moves. Today only the seed or SQL sets them (no admin endpoint yet, see PROGRESS):
+      moves. Look up the ids of the real ones, then set them per robot (no robot command; refused
+      while the robot has an open mission; only existing, non-stale destinations):
 
-      docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
-      UPDATE robots SET
-        return_destination_id   = (SELECT id FROM robot_destinations WHERE name = '<real return point>'),
-        charging_destination_id = (SELECT id FROM robot_destinations WHERE name = '<real charger>')
-      WHERE name = '<robot>';
-      SQL
+      api GET '/admin/destinations?size=100' | jq -r '.items[] | select(.stale|not) | "\(.id) \(.name)"'
+      api PATCH /admin/robots/<robot id> '{"return_destination_id":"<real return point id>","charging_destination_id":"<real charger id>"}' \
+        | jq '{name, return_destination_name, charging_destination_name}'
 
-      Check with `api GET /admin/robots/<id> | jq '{return_destination_name, charging_destination_name}'`
+      (`"charging_destination_id": null` if the robot has no known charger yet.) Check with `api GET /admin/robots/<id> | jq '{return_destination_name, charging_destination_name}'`
       and on the robot's screen. A robot still pointing at `DEPOT` must stay on hold.
 - [ ] **B5, reachable points.** Walk the delivery points with the robot person and the
       supervisor: which ones each model may reach (TR3: not outdoors; TR4: not in rain). Map each

@@ -3807,6 +3807,127 @@
           "AD-3",
           "AD-4"
         ]
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Set the robot's return point and/or charger (no robot command)",
+        "description": "Only these two settings; each must be an existing destination that is not stale (e.g. from the real map after `POST /admin/destinations/sync`). 409 `robot_busy` while the robot has an open mission or drives. Used from the next mission and telemetry poll on; recorded as a `RobotDestinationsChanged` event (who, before, after).",
+        "operationId": "admin_update_robot",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "robot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Robot Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RobotUpdateIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RobotDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-4"
+        ],
+        "x-added": "Real robots: return point and charger from the real map"
       }
     },
     "/api/v1/admin/robots/{robot_id}/telemetry": {
@@ -11846,6 +11967,40 @@
           "had_active_mission"
         ],
         "title": "RobotStopOut"
+      },
+      "RobotUpdateIn": {
+        "properties": {
+          "return_destination_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return Destination Id",
+            "description": "Its depot / return point: the last destination of every mission"
+          },
+          "charging_destination_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Charging Destination Id",
+            "description": "Its charging base (parking missions to charge, B3); null = none"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RobotUpdateIn",
+        "description": "Where the robot goes home and where it charges: nothing else that changes how it drives.\nEach field is optional; `charging_destination_id: null` removes the charger."
       },
       "RobotUpdatedEvent": {
         "properties": {

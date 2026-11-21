@@ -574,7 +574,11 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Set the robot's return point and/or charger (no robot command)
+         * @description Only these two settings; each must be an existing destination that is not stale (e.g. from the real map after `POST /admin/destinations/sync`). 409 `robot_busy` while the robot has an open mission or drives. Used from the next mission and telemetry poll on; recorded as a `RobotDestinationsChanged` event (who, before, after).
+         */
+        patch: operations["admin_update_robot"];
         trace?: never;
     };
     "/api/v1/admin/robots/{robot_id}/telemetry": {
@@ -2975,6 +2979,23 @@ export interface components {
              * @description Whether our records showed a mission
              */
             had_active_mission: boolean;
+        };
+        /**
+         * RobotUpdateIn
+         * @description Where the robot goes home and where it charges: nothing else that changes how it drives.
+         *     Each field is optional; `charging_destination_id: null` removes the charger.
+         */
+        RobotUpdateIn: {
+            /**
+             * Return Destination Id
+             * @description Its depot / return point: the last destination of every mission
+             */
+            return_destination_id?: string | null;
+            /**
+             * Charging Destination Id
+             * @description Its charging base (parking missions to charge, B3); null = none
+             */
+            charging_destination_id?: string | null;
         };
         /** RobotUpdatedEvent */
         RobotUpdatedEvent: {
@@ -6005,6 +6026,95 @@ export interface operations {
             };
             /** @description Not found (also returned for objects that belong to someone else) */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_update_robot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                robot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RobotUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RobotDetailOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

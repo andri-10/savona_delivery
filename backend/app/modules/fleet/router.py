@@ -28,6 +28,7 @@ from app.modules.fleet.schemas import (
     RobotHoldIn,
     RobotOut,
     RobotStopOut,
+    RobotUpdateIn,
     SayIn,
     TelemetryOut,
 )
@@ -60,6 +61,24 @@ async def list_robots(page: PageDep, session: SessionDep) -> Page[RobotOut]:
     openapi_extra=reqs("AD-3", "AD-4"),
 )
 async def get_robot(robot_id: UUID, session: SessionDep) -> RobotDetailOut:
+    return await views.robot_detail(session, robot_id)
+
+
+@robots_router.patch(
+    "/{robot_id}",
+    response_model=RobotDetailOut,
+    responses=error_responses(404, 409),
+    summary="Set the robot's return point and/or charger (no robot command)",
+    description="Only these two settings; each must be an existing destination that is not "
+    "stale (e.g. from the real map after `POST /admin/destinations/sync`). 409 `robot_busy` "
+    "while the robot has an open mission or drives. Used from the next mission and telemetry "
+    "poll on; recorded as a `RobotDestinationsChanged` event (who, before, after).",
+    openapi_extra=reqs("AD-4", added="Real robots: return point and charger from the real map"),
+)
+async def update_robot(
+    robot_id: UUID, body: RobotUpdateIn, session: SessionDep, admin: AdminDep
+) -> RobotDetailOut:
+    await actions.update_destinations(session, robot_id, body, admin.id)
     return await views.robot_detail(session, robot_id)
 
 

@@ -35,6 +35,22 @@ class RobotHoldChanged:
 
 
 @dataclass(frozen=True)
+class RobotDestinationsChanged:
+    """An admin pointed the robot at another return point and/or charger. Kept in the outbox as
+    the audit trail (who, before, after); the admin stream shows the robot again."""
+
+    robot_id: uuid.UUID
+    admin_id: uuid.UUID
+    return_destination_id: uuid.UUID | None
+    charging_destination_id: uuid.UUID | None
+    previous_return_destination_id: uuid.UUID | None
+    previous_charging_destination_id: uuid.UUID | None
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
 class MissionRejected:
     """`validate_mission()` refused the mission; nothing was sent to the robot."""
 

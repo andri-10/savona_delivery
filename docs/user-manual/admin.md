@@ -127,6 +127,20 @@ speed history.
 > - `GET /api/v1/admin/robots/{robot_id}/telemetry?from=&to=` (default: last hour; at most 7
 >   days; times with a UTC offset, else 422 `invalid_datetime`).
 
+### Return point and charger
+
+Each robot has a **return point** (the depot spot where every trip ends) and, usually, a
+**charging base**. The seed sets them from the fleet file; with the real robots, set them to the
+real map's destinations after the map sync. Only these two settings can be changed here, only
+while the robot has no open trip and is not driving, and only to destinations that exist and are
+not stale. The change counts from the next trip and the next status reading; it is recorded
+(who, before, after).
+
+> **API flow:** `PATCH /api/v1/admin/robots/{robot_id}` `{return_destination_id?,
+> charging_destination_id?}` (`charging_destination_id: null` removes the charger; the return
+> point cannot be removed) → 200 robot detail. 409 `robot_busy`; 422 `unknown_destination`,
+> `destination_stale`, or any other field.
+
 ### Robot actions
 
 | Action | What happens | Moves the robot |
