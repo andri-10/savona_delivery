@@ -501,3 +501,8 @@ async def robot_batteries(session: AsyncSession) -> list[RobotBattery]:
 
 async def get_robot_exists(session: AsyncSession, robot_id: uuid.UUID) -> bool:
     return await repo.get_robot(session, robot_id) is not None
+
+
+async def robot_name(session: AsyncSession, robot_id: uuid.UUID) -> str | None:
+    robot = await repo.get_robot(session, robot_id)
+    return robot.name if robot else None

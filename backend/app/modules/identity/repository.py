@@ -125,3 +125,13 @@ async def verified_users_by_email(
         )
     )
     return {email: uid for email, uid in rows}
+
+
+async def emails_wanting_notifications(session: AsyncSession, role: Role) -> list[str]:
+    """Verified users of that role with the `notify_email` preference on."""
+    rows = await session.scalars(
+        select(User.email)
+        .where(User.role == role, User.email_verified.is_(True), User.notify_email.is_(True))
+        .order_by(User.email)
+    )
+    return list(rows)

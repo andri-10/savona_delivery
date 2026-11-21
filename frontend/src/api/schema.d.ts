@@ -2012,7 +2012,7 @@ export interface components {
             email_verified: boolean;
             /**
              * Notify Email
-             * @description Also send notifications by email
+             * @description Also send notifications by email (off by default). Customers: every inbox notification (parcel at the depot, removed, on its way, robot at the stop, delivered, failed, held, closed). Admins: each new or reopened admin alert. Couriers: none yet. Never the TR4 door code: it is only shown by GET /customer/parcels/{id}/access-code.
              */
             notify_email: boolean;
             customer?: components["schemas"]["CustomerProfileOut"] | null;
@@ -2039,7 +2039,10 @@ export interface components {
              * @description Couriers only
              */
             company_name?: string | null;
-            /** Notify Email */
+            /**
+             * Notify Email
+             * @description Also send notifications by email (off by default). Customers: every inbox notification (parcel at the depot, removed, on its way, robot at the stop, delivered, failed, held, closed). Admins: each new or reopened admin alert. Couriers: none yet. Never the TR4 door code: it is only shown by GET /customer/parcels/{id}/access-code.
+             */
             notify_email?: boolean | null;
         };
         /** MissionDetailOut */

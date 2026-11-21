@@ -10,11 +10,13 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.notify.base import EmailMessage
+from app.adapters.notify.factory import send_quietly
 from app.core.clock import clock
 from app.core.config import get_settings
 from app.core.events import HandlerContext, handles
 from app.modules.customers import service as customers_service
 from app.modules.fleet import assignments
+from app.modules.fleet import service as fleet_service
 from app.modules.fleet.events import (
     BatteryLow,
     MissionAborted,
@@ -29,8 +31,13 @@ from app.modules.fleet.schemas import Shelf
 from app.modules.identity import service as identity_service
 from app.modules.notifications import repository as repo
 from app.modules.notifications import service
-from app.modules.notifications.events import NotificationCreated
-from app.modules.notifications.schemas import AlertCode, NotificationPayload, NotificationType
+from app.modules.notifications.events import AdminAlertRaised, NotificationCreated
+from app.modules.notifications.schemas import (
+    AlertCode,
+    AlertState,
+    NotificationPayload,
+    NotificationType,
+)
 from app.modules.parcels import service as parcels_service
 from app.modules.parcels.events import (
     ParcelHoldChanged,
@@ -48,6 +55,23 @@ EMAIL_FOOTER = (
     "\n\nYou get these emails because email notifications are on in your profile. "
     "Turn them off there at any time."
 )
+# Inbox notifications also sent by email to users with `notify_email` on. All of them today
+# (a "delivered" email also warns an owner whose parcel someone else took from an open shelf);
+# a new type must be added here or to IN_APP_ONLY on purpose (test_email.py checks).
+# None of them carries the TR4 door code (NotificationOut), so no email can.
+EMAILED_TYPES = frozenset(
+    {
+        NotificationType.parcel_at_depot,
+        NotificationType.parcel_removed,
+        NotificationType.parcel_on_its_way,
+        NotificationType.robot_at_stop,
+        NotificationType.parcel_delivered,
+        NotificationType.parcel_failed,
+        NotificationType.parcel_held,
+        NotificationType.parcel_closed,
+    }
+)
+IN_APP_ONLY: frozenset[NotificationType] = frozenset()
 
 
 async def _notify_at_depot(session: AsyncSession, parcel: parcels_service.ParcelBrief) -> None:
@@ -339,7 +363,7 @@ async def email_notification(
     Sent inside the handler's transaction: if the commit then fails, the email can go out twice.
     Acceptable for email only; do not copy this pattern for robot commands (`core/events.py`)."""
     notification = await repo.get_notification(session, event.notification_id, event.user_id)
-    if notification is None:
+    if notification is None or notification.type not in EMAILED_TYPES:
         return
     contact = await identity_service.email_contact(session, event.user_id)
     if contact is None or not contact.wants_email:
@@ -351,6 +375,41 @@ async def email_notification(
             body=notification.body + EMAIL_FOOTER,
         )
     )
+
+
+@handles(AdminAlertRaised)
+async def email_admins_about_an_alert(
+    session: AsyncSession, event: AdminAlertRaised, ctx: HandlerContext
+) -> None:
+    """New or reopened alert (a repeat of an open one is not announced, so not emailed either)
+    to admins with `notify_email` on. Best effort: a mail outage is logged, never retried, and
+    never raises a further alert; the alert itself is in the app."""
+    if event.alert_id is None:
+        return  # stored before P6
+    alert = await service.get_alert(session, event.alert_id)
+    if alert is None or alert.state is AlertState.resolved:
+        return
+    recipients = await identity_service.admin_alert_recipients(session)
+    if not recipients:
+        return
+    lines = [alert.message]
+    if alert.robot_id is not None:
+        name = await fleet_service.robot_name(session, alert.robot_id)
+        if name:
+            lines.append(f"Robot: {name}")
+    if alert.parcel_id is not None:
+        parcel = await parcels_service.brief(session, alert.parcel_id)
+        if parcel is not None:
+            lines.append(f"Parcel: {parcel.tracking_code} ({parcel.courier_company})")
+    if alert.count > 1:
+        lines.append(f"Raised {alert.count} times since {alert.at:%Y-%m-%d %H:%M} UTC.")
+    lines.append("Acknowledge or resolve it on the admin alerts page.")
+    subject = f"[{alert.severity}] {alert.message}"
+    for to in recipients:
+        await send_quietly(
+            ctx.notifier,
+            EmailMessage(to=to, subject=subject, body="\n".join(lines) + EMAIL_FOOTER),
+        )
 
 
 @handles(MissionRejected)
