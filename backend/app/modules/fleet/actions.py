@@ -110,7 +110,7 @@ async def charge_robot(
 ) -> RobotActionOut:
     """Plan a parking mission to the robot's charger. The dispatcher validates it against the
     robot's live status and sends it once through `RobotGateway.go_charge`."""
-    robot = await _idle_robot_for_parking(session, robot_id)
+    robot = await _idle_robot_for_parking(session, robot_id, allow_held=False)
     if robot.charging_destination_id is None:
         raise _refuse("no_charging_destination", "The robot has no charging destination")
     mission = await service.plan_mission(
@@ -128,8 +128,9 @@ async def send_home(
 ) -> RobotActionOut:
     """Plan a parking mission to the robot's return point (e.g. after charging, or after an
     admin stop left it on campus). The dispatcher validates it (battery included) and sends it
-    once with `execute_mission`; nothing is sent from here."""
-    robot = await _idle_robot_for_parking(session, robot_id)
+    once with `execute_mission`; nothing is sent from here. Allowed for a held robot (the usual
+    case after a stop); it stays on hold at home, so planning still needs the admin's release."""
+    robot = await _idle_robot_for_parking(session, robot_id, allow_held=True)
     if robot.return_destination_id is None:
         raise _refuse("no_return_destination", "The robot has no return destination")
     home = await repo.get_destination(session, robot.return_destination_id)
@@ -151,16 +152,19 @@ async def send_home(
     return RobotActionOut(robot_id=robot_id, action="home", accepted_at=clock.now())
 
 
-async def _idle_robot_for_parking(session: AsyncSession, robot_id: uuid.UUID) -> Robot:
+async def _idle_robot_for_parking(
+    session: AsyncSession, robot_id: uuid.UUID, *, allow_held: bool
+) -> Robot:
     """The checks charge and send-home share, under the robot's row lock (the "one open
-    mission per robot" index makes a double click a 409 too)."""
+    mission per robot" index makes a double click a 409 too). Only send-home accepts a held
+    robot."""
     if not Limits.from_settings(get_settings()).charge_via_parking:
         # TODO(B3): unknown whether a parking mission docks/undocks a real robot.
         raise _refuse("not_supported", "Parking missions on real robots need blocker B3 answered")
     robot = await repo.lock_robot(session, robot_id)
     if robot is None:
         raise robot_not_found()
-    if robot.on_hold:
+    if robot.on_hold and not allow_held:
         raise _refuse("robot_on_hold", "The robot is on hold until an admin releases it")
     if robot.state is RobotState.OFFLINE:
         raise _refuse("robot_offline", "The robot is offline")

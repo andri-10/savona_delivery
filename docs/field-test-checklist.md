@@ -184,8 +184,9 @@ robot all the way.
       **[GO]** `api POST /admin/robots/<id>/charge`. Note: does it drive to the charger and
       dock; does `battery_state` report charging; when does the app show `CHARGING`. Hold the
       robot as soon as it is docked.
-- [ ] Release it only for **[GO]** `api POST /admin/robots/<id>/home`: does it undock? Hold it
-      again at the return point. Set the flag back to `false` before you leave.
+- [ ] **[GO]** `api POST /admin/robots/<id>/home` while it is still held (send-home accepts a
+      held robot and leaves it held): does it undock and drive back? Set the flag back to
+      `false` before you leave.
 
 ## H. Not tested on site
 

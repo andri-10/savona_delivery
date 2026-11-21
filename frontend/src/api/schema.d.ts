@@ -649,7 +649,7 @@ export interface paths {
         put?: never;
         /**
          * Send an idle robot back to its return point (moves the robot)
-         * @description Plans a `parking` mission to the robot's return point (depot), e.g. after charging (once it reports IDLE at its charger) or after a stop left it on campus. Same rules as Charge: one open mission per robot, validated by the dispatcher against the robot's live status (battery for the trip included) and sent once with `execute_mission`; never retried. 409 `robot_busy` / `robot_offline` / `robot_unhealthy` / `robot_on_hold` (release it first) / `no_return_destination` / `robot_at_home`; 409 `not_supported` on real robots until B3 is resolved (`TACTILE_CHARGE_VIA_PARKING`).
+         * @description Plans a `parking` mission to the robot's return point (depot), e.g. after charging (once it reports IDLE at its charger) or after a stop left it on campus. Unlike Charge it accepts a robot **on hold** (the usual case after a stop): the robot stays on hold when it arrives, so planning still waits for the admin's release. One open mission per robot, validated by the dispatcher against the robot's live status (battery for the trip included) and sent once with `execute_mission`; never retried. 409 `robot_busy` / `robot_offline` / `robot_unhealthy` / `no_return_destination` / `robot_at_home`; 409 `not_supported` on real robots until B3 is resolved (`TACTILE_CHARGE_VIA_PARKING`).
          */
         post: operations["admin_send_robot_home"];
         delete?: never;

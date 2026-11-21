@@ -377,6 +377,9 @@ async def _plan(
         ],
         loop_mission=False,
         has_access_code=has_access_code,
+        # Planning never makes a mission for a held robot; a parking mission without a run is
+        # an admin's charge or send-home (validation lets only the trip home through a hold).
+        sent_home_by_admin=mission.type is MissionType.parking and mission.planning_run_id is None,
     )
     home = destinations.get(robot.return_destination_id) if robot.return_destination_id else None
     facts = RobotFacts(
