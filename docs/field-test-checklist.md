@@ -73,7 +73,7 @@ Roles: operator (laptop), robot person (emergency stop), note taker.
 - [ ] Seed the campus and the fleet, create the admin, log in:
 
       docker compose -f docker-compose.yml -f docker-compose.real.yml exec backend python -m app.seed --no-demo-users
-      docker compose -f docker-compose.yml -f docker-compose.real.yml exec backend python -m app.cli create-admin --email <you> --password-stdin
+      docker compose -f docker-compose.yml -f docker-compose.real.yml exec backend python -m app.cli create-admin --email <you>   # asks for the password
       T=$(curl -s -X POST localhost:8000/api/v1/auth/login -H 'content-type: application/json' \
         -d '{"email":"<you>","password":"<pw>"}' | jq -r .access_token)
       api() { curl -s -X "$1" "localhost:8000/api/v1$2" -H "authorization: Bearer $T" -H 'content-type: application/json' ${3:+-d "$3"}; }

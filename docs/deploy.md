@@ -134,7 +134,7 @@ email without a domain; free terms changing.
 
    ```bash
    $C exec backend python -m app.seed
-   $C exec -T backend python -m app.cli create-admin --email <admin email> --password-stdin <<< '<password, 10+ characters>'
+   $C exec backend python -m app.cli create-admin --email <admin email>   # asks for the password twice
    ```
 
    Couriers and customers sign up in the web app (the verification code arrives by email).

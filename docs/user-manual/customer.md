@@ -131,10 +131,10 @@ Saving replaces all your windows at once. A change makes the planner run again s
 **In the web app:** TODO(frontend) — time windows page.
 
 > **API flow**
-> - `GET /api/v1/customer/time-windows` → `[{id, weekday | date, start, end}]`
+> - `GET /api/v1/customer/time-windows` → `{windows: [{id, weekday | date, start, end}], updated_at}`
 >   (`weekday` 0 = Monday; times `HH:MM:SS`).
 > - `PUT /api/v1/customer/time-windows` `{windows: [{weekday?, date?, start, end}, …]}`
->   (at most 14) → 200 with the stored list.
+>   (at most 14) → 200 with the same shape (the stored windows).
 >   422 `time_window_invalid`; `details` lists each problem.
 
 ## 6. If you miss the robot
