@@ -2,6 +2,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 from sqlalchemy import func, select
@@ -12,6 +13,7 @@ from app.core import outbox
 from app.core.clock import clock
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.core.logging import register_secret
 from app.core.pagination import PageParams
 from app.core.state_machine import StateMachine
 from app.modules.fleet import access_codes
@@ -216,7 +218,20 @@ def cloud_token_for(robot_name: str) -> SecretStr | None:
     return None
 
 
+def _register_robot_secrets(robot: Robot) -> None:
+    """Real robots' addresses and namespaces (B7: from robots.yaml / the database) are secrets
+    for the logs. The docker fake robots' host names are not."""
+    if get_settings().robot_mode == "fake":
+        return
+    if robot.base_url:
+        parts = urlsplit(robot.base_url)
+        register_secret(parts.hostname)
+        register_secret(parts.netloc)
+    register_secret(robot.namespace)
+
+
 async def robot_ref(session: AsyncSession, robot: Robot) -> RobotRef:
+    _register_robot_secrets(robot)
     charger = (
         await repo.get_destination(session, robot.charging_destination_id)
         if robot.charging_destination_id

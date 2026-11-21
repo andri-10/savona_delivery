@@ -227,7 +227,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done (tests green) · `[!]` blo
 - **Session environment (2026-11-06, P0.5):** this session ran in a sandbox (VS Code Flatpak) without `docker`; pnpm resolved a different store than `node_modules` was installed with (`pnpm add ... --store-dir ~/.local/share/pnpm/store` worked). Re-run the docker checks on the host.
 - **Open from the P0 safety review (decide later):**
   - ~~(P3/P5) compose takes `ROBOT_MODE` from `.env`~~ done in P5B: `docker-compose.yml` pins `ROBOT_MODE=fake`; `docker-compose.real.yml` is the only way to real robots in docker.
-  - (P3/P4) the log redaction only knows env secrets; add `register_secret()` for DB-stored robot tokens; never log TR4 access codes.
+  - (P3/P4) the log redaction only knows env secrets; add `register_secret()` for DB-stored robot tokens; never log TR4 access codes. **Done in P6C:** `core.logging.register_secret()`; TR4 codes registered in `crypto.encrypt/decrypt`, real robots' addresses and namespaces whenever a `RobotRef` is built (cloud tokens and `PLANNER_TOKEN` were already settings secrets).
   - ~~(P1) `/api/v1/health` is public and shows `environment`/`robot_mode`/`planner_mode`~~ done in P1: `GET /admin/system`.
   - ~~(P3) backend status parser must accept an empty/unknown `last_mission_type`~~ done in P3A (`RobotStatus`).
   - ~~(P3/P5) robots config pointing at `fake-robot-N:18080` by default~~ done in P3A (`config/robots.example.yaml`; fake mode also refuses any host outside `FAKE_ROBOT_HOSTS`). The `docker-compose.real.yml` idea for P5 still stands.

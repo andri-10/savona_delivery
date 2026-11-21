@@ -284,3 +284,43 @@ async def test_admins_see_and_filter_parcels_by_robot(
     )
     assert other.json()["total"] == 0
     assert (detail["shelf"], detail["stop_seq"]) == ("locked", 1)
+
+
+async def test_the_code_is_masked_in_every_log_line_even_after_a_restart(
+    client: AsyncClient, on_its_way: Delivery, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P6C: the code exists in clear only around crypto.encrypt/decrypt, which register it for
+    log redaction. A bug that logs it (here on purpose) shows `***`."""
+    import io
+    import logging
+    from collections import OrderedDict
+
+    from app.core import logging as app_logging
+    from app.core.config import get_settings
+
+    code = on_its_way.sent_code
+    assert code is not None and code in app_logging.registered_secrets()  # since encrypt
+    monkeypatch.setattr(app_logging, "_registered", OrderedDict())  # a restarted API process
+    monkeypatch.setattr(app_logging, "_by_length", ())
+    out = io.StringIO()
+    handler = logging.StreamHandler(out)
+    handler.setFormatter(
+        app_logging.RedactingFormatter("%(message)s", get_settings().secret_values())
+    )
+    root = logging.getLogger()
+    root.addHandler(handler)
+    old_level = root.level
+    root.setLevel(logging.DEBUG)
+    try:
+        res = await client.get(
+            f"{MINE}/{on_its_way.parcel_id}/access-code", headers=on_its_way.headers
+        )
+        assert res.json()["code"] == code  # decrypted again → registered again
+        logging.getLogger("app.test").error("door code is %s", code)
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(old_level)
+
+    text = out.getvalue()
+    assert code not in text
+    assert "door code is ***" in text
