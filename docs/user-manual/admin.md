@@ -133,7 +133,8 @@ Each robot has a **return point** (the depot spot where every trip ends) and, us
 **charging base**. The seed sets them from the fleet file; with the real robots, set them to the
 real map's destinations after the map sync. Only these two settings can be changed here, only
 while the robot has no open trip and is neither driving nor charging, and only to destinations
-that exist, are not stale and are not the same one for both. The change counts from the next trip and the next status reading; it is recorded
+that exist, are not stale and are not the same one for both. The change counts from the next
+trip and the next status reading; it is recorded
 (who, before, after).
 
 > **API flow:** `PATCH /api/v1/admin/robots/{robot_id}` `{return_destination_id?,

@@ -104,7 +104,8 @@ Roles: operator (laptop), robot person (emergency stop), note taker.
       `stale` (kept only while something uses them).
 - [ ] **Each robot's return point and charger must be real destinations** before anything
       moves. Look up the ids of the real ones, then set them per robot (no robot command; refused
-      while the robot has an open mission; only existing, non-stale destinations):
+      while the robot has an open mission, drives or charges; only existing, non-stale, distinct
+      destinations):
 
       api GET '/admin/destinations?size=100' | jq -r '.items[] | select(.stale|not) | "\(.id) \(.name)"'
       api PATCH /admin/robots/<robot id> '{"return_destination_id":"<real return point id>","charging_destination_id":"<real charger id>"}' \
