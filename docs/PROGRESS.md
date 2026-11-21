@@ -83,6 +83,16 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done (tests green) · `[!]` blo
 - [x] Deploy config (free host), production compose / Dockerfiles — **P6B:** multi-stage pinned non-root images with healthchecks, nginx-unprivileged; `docker-compose.prod.yml` (db, backend, worker, frontend; fake robots only in profile `demo`, never published; only nginx published, on 127.0.0.1 by default); `.env.production.example`; `APP_ENV=prod` refuses dev leftovers and real robots without `docker-compose.real.yml`; [docs/deploy.md](deploy.md) (recommendation: Oracle Always Free A1 VM + Caddy/sslip.io + Brevo). Smoke-tested locally.
 - [x] User manual draft (`docs/user-manual/`), demo script, field-test checklist — **P6B:** [user-manual/](user-manual/README.md) (courier, customer, admin; API flows; screenshots `TODO(frontend)`), [demo-script.md](demo-script.md) (dry-run end to end), [field-test-checklist.md](field-test-checklist.md), [traceability.md](traceability.md).
 
+### P6C — field-test preparation (backend, branch `phase-6c-field-prep`)
+- [x] Robot destinations: `PATCH /admin/robots/{id}` sets the return point and/or the charger only (other fields 422; the return point cannot be removed; `null` removes the charger); existing, non-stale destinations only (422 `unknown_destination` / `destination_stale`); 409 `robot_busy` while a mission is open or the robot drives; `RobotDestinationsChanged` event (who, before, after) as the audit trail + `robot.updated` on the admin stream; `RobotRef` is rebuilt from the row on every use (no restart). Field-test checklist and admin manual use it instead of SQL.
+- [x] Send-home for a held robot: `POST /admin/robots/{id}/home` accepts a robot on hold and leaves it on hold at the depot (planning still needs the release); charge still refuses held robots. Validation lets a held robot through only for an admin's parking trip (no planning run) to its own return point.
+- [x] Alerts: a robot's `robot_offline` / `robot_error` alerts resolve themselves (by the system) after `TELEMETRY_ALERT_CLEAR_SECONDS` (60) online and healthy without a break; any OFFLINE/ERROR reading restarts the clock (`robots.healthy_since`, migration `cebee387dfa1`); `RobotRecovered` once per recovery → `alert.updated`; `AlertOut.resolved_by` (`admin` | `system`).
+- [x] Log redaction: `register_secret()` (TR4 codes in `crypto.encrypt/decrypt`, real robots' addresses and namespaces from the database / robots.yaml); tests that a logged code or token shows `***`.
+
+**P6C notes:**
+- Contract changes (for the frontend developer): new `PATCH /admin/robots/{robot_id}` (`RobotUpdateIn` → `RobotDetailOut`); `AlertOut.resolved_by`; descriptions of `/home`. `docs/openapi.json` / `api-contract.md` re-exported, `schema.d.ts` regenerated, MSW mock for the PATCH. No new page.
+- New setting: `TELEMETRY_ALERT_CLEAR_SECONDS` (both env examples).
+
 ## Blocker TODOs in code
 | Blocker | File:line | Note |
 |---|---|---|
