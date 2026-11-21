@@ -4180,6 +4180,120 @@
         ]
       }
     },
+    "/api/v1/admin/robots/{robot_id}/home": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Send an idle robot back to its return point (moves the robot)",
+        "description": "Plans a `parking` mission to the robot's return point (depot), e.g. after charging or after a stop left it on campus. Same rules as Charge: one open mission per robot, validated by the dispatcher against the robot's live status (battery for the trip included) and sent once with `execute_mission`; never retried. 409 `robot_busy` / `robot_offline` / `robot_unhealthy` / `robot_on_hold` (release it first) / `no_return_destination` / `robot_at_home`; 409 `not_supported` on real robots until B3 is resolved (`TACTILE_CHARGE_VIA_PARKING`).",
+        "operationId": "admin_send_robot_home",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "robot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Robot Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RobotActionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-3",
+          "AD-4"
+        ],
+        "x-added": "Admin send-home action (P6)"
+      }
+    },
     "/api/v1/admin/robots/{robot_id}/say": {
       "post": {
         "tags": [
@@ -10952,6 +11066,7 @@
             "type": "string",
             "enum": [
               "charge",
+              "home",
               "say",
               "hold",
               "release"

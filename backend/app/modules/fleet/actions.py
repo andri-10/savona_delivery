@@ -7,6 +7,7 @@ Mission recovery (`resolve_mission`, `parcels_back`) only changes our records: i
 anything to a robot and never resends a mission."""
 
 import logging
+import math
 import uuid
 from datetime import timedelta
 
@@ -20,7 +21,7 @@ from app.core.errors import AppError
 from app.modules.fleet import repository as repo
 from app.modules.fleet import service
 from app.modules.fleet.events import MissionAborted, ParcelsBackAtDepot
-from app.modules.fleet.models import Mission
+from app.modules.fleet.models import Mission, Robot
 from app.modules.fleet.schemas import (
     AbortReason,
     MissionState,
@@ -95,34 +96,18 @@ async def say(
     return RobotActionOut(robot_id=robot_id, action="say", accepted_at=clock.now())
 
 
-def _cannot_charge(code: str, message: str) -> AppError:
+def _refuse(code: str, message: str) -> AppError:
     return AppError(code, message, 409)
 
 
 async def charge_robot(
     session: AsyncSession, robot_id: uuid.UUID, admin_id: uuid.UUID
 ) -> RobotActionOut:
-    """Plan a parking mission to the robot's charger under the robot's row lock (the "one open
-    mission per robot" index makes a double click a 409). The dispatcher validates it against
-    the robot's live status and sends it once through `RobotGateway.go_charge`."""
-    if not Limits.from_settings(get_settings()).charge_via_parking:
-        # TODO(B3): unknown whether a parking mission to the charger docks a real robot.
-        raise _cannot_charge(
-            "not_supported", "Sending a real robot to charge needs blocker B3 answered"
-        )
-    robot = await repo.lock_robot(session, robot_id)
-    if robot is None:
-        raise robot_not_found()
+    """Plan a parking mission to the robot's charger. The dispatcher validates it against the
+    robot's live status and sends it once through `RobotGateway.go_charge`."""
+    robot = await _idle_robot_for_parking(session, robot_id)
     if robot.charging_destination_id is None:
-        raise _cannot_charge("no_charging_destination", "The robot has no charging destination")
-    if robot.on_hold:
-        raise _cannot_charge("robot_on_hold", "The robot is on hold until an admin releases it")
-    if robot.state is RobotState.OFFLINE:
-        raise _cannot_charge("robot_offline", "The robot is offline")
-    if robot.state is RobotState.ERROR:
-        raise _cannot_charge("robot_unhealthy", "The robot reports a health problem")
-    if robot.state is not RobotState.IDLE or await repo.open_mission_id(session, robot.id):
-        raise _cannot_charge("robot_busy", "The robot has a mission or is charging")
+        raise _refuse("no_charging_destination", "The robot has no charging destination")
     mission = await service.plan_mission(
         session,
         robot,
@@ -131,6 +116,54 @@ async def charge_robot(
     )
     logger.info("Admin %s sent robot %s to charge (mission %s)", admin_id, robot.name, mission.id)
     return RobotActionOut(robot_id=robot_id, action="charge", accepted_at=clock.now())
+
+
+async def send_home(
+    session: AsyncSession, robot_id: uuid.UUID, admin_id: uuid.UUID
+) -> RobotActionOut:
+    """Plan a parking mission to the robot's return point (e.g. after charging, or after an
+    admin stop left it on campus). The dispatcher validates it (battery included) and sends it
+    once with `execute_mission`; nothing is sent from here."""
+    robot = await _idle_robot_for_parking(session, robot_id)
+    if robot.return_destination_id is None:
+        raise _refuse("no_return_destination", "The robot has no return destination")
+    home = await repo.get_destination(session, robot.return_destination_id)
+    if (
+        home is not None
+        and robot.x is not None
+        and robot.y is not None
+        and math.hypot(robot.x - home.x, robot.y - home.y)
+        <= get_settings().telemetry_return_radius_m
+    ):
+        raise _refuse("robot_at_home", "The robot is already at its return point")
+    mission = await service.plan_mission(
+        session,
+        robot,
+        MissionType.parking,
+        [service.PlannedStop(robot.return_destination_id, None, [])],
+    )
+    logger.info("Admin %s sent robot %s home (mission %s)", admin_id, robot.name, mission.id)
+    return RobotActionOut(robot_id=robot_id, action="home", accepted_at=clock.now())
+
+
+async def _idle_robot_for_parking(session: AsyncSession, robot_id: uuid.UUID) -> Robot:
+    """The checks charge and send-home share, under the robot's row lock (the "one open
+    mission per robot" index makes a double click a 409 too)."""
+    if not Limits.from_settings(get_settings()).charge_via_parking:
+        # TODO(B3): unknown whether a parking mission docks/undocks a real robot.
+        raise _refuse("not_supported", "Parking missions on real robots need blocker B3 answered")
+    robot = await repo.lock_robot(session, robot_id)
+    if robot is None:
+        raise robot_not_found()
+    if robot.on_hold:
+        raise _refuse("robot_on_hold", "The robot is on hold until an admin releases it")
+    if robot.state is RobotState.OFFLINE:
+        raise _refuse("robot_offline", "The robot is offline")
+    if robot.state is RobotState.ERROR:
+        raise _refuse("robot_unhealthy", "The robot reports a health problem")
+    if robot.state is not RobotState.IDLE or await repo.open_mission_id(session, robot.id):
+        raise _refuse("robot_busy", "The robot has a mission or is charging")
+    return robot
 
 
 # ---------- mission recovery (records only) ----------

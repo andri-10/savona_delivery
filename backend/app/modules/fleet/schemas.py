@@ -171,7 +171,7 @@ class RobotHoldIn(BaseModel):
 
 class RobotActionOut(BaseModel):
     robot_id: UUID
-    action: Literal["charge", "say", "hold", "release"]
+    action: Literal["charge", "home", "say", "hold", "release"]
     accepted_at: datetime
 
 

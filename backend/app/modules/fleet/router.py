@@ -118,6 +118,25 @@ async def charge_robot(robot_id: UUID, session: SessionDep, admin: AdminDep) -> 
 
 
 @robots_router.post(
+    "/{robot_id}/home",
+    response_model=RobotActionOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses=error_responses(404, 409),
+    summary="Send an idle robot back to its return point (moves the robot)",
+    description="Plans a `parking` mission to the robot's return point (depot), e.g. after "
+    "charging or after a stop left it on campus. Same rules as Charge: one open mission per "
+    "robot, validated by the dispatcher against the robot's live status (battery for the trip "
+    "included) and sent once with `execute_mission`; never retried. 409 `robot_busy` / "
+    "`robot_offline` / `robot_unhealthy` / `robot_on_hold` (release it first) / "
+    "`no_return_destination` / `robot_at_home`; 409 `not_supported` on real robots until B3 is "
+    "resolved (`TACTILE_CHARGE_VIA_PARKING`).",
+    openapi_extra=reqs("AD-3", "AD-4", added="Admin send-home action (P6)"),
+)
+async def send_robot_home(robot_id: UUID, session: SessionDep, admin: AdminDep) -> RobotActionOut:
+    return await actions.send_home(session, robot_id, admin.id)
+
+
+@robots_router.post(
     "/{robot_id}/say",
     response_model=RobotActionOut,
     status_code=status.HTTP_202_ACCEPTED,

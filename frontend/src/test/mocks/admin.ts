@@ -189,6 +189,14 @@ export const adminHandlers = [
     }
     return response(202).json(accepted(r.id, "charge"));
   }),
+  http.post("/api/v1/admin/robots/{robot_id}/home", ({ params, response }) => {
+    const r = robots.find((x) => x.id === params.robot_id);
+    if (!r) return response(404).json(notFound("Robot"));
+    if (r.state !== "IDLE") {
+      return response(409).json({ code: "robot_busy", message: `${r.name} is ${r.state.toLowerCase()}`, details: null });
+    }
+    return response(202).json(accepted(r.id, "home"));
+  }),
   http.post("/api/v1/admin/robots/{robot_id}/say", ({ params, response }) =>
     robots.some((r) => r.id === params.robot_id)
       ? response(202).json(accepted(params.robot_id, "say"))
