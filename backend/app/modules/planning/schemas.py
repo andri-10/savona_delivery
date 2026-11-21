@@ -23,6 +23,7 @@ class PlanningTrigger(StrEnum):
     ChargingCompleted = "ChargingCompleted"
     TimeWindowUpdated = "TimeWindowUpdated"
     ParcelsBackAtDepot = "ParcelsBackAtDepot"  # held parcels came back with their robot
+    ParcelReleased = "ParcelReleased"  # an admin released a parcel held at the retry limit
     RobotIdle = "RobotIdle"  # a robot became available (back online, error cleared, …)
     Scheduled = "Scheduled"  # periodic re-plan while parcels wait (time windows open)
     EnergySettingsChanged = "EnergySettingsChanged"  # an admin changed the EMS settings

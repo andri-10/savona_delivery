@@ -134,6 +134,7 @@ async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -
         sample_s=settings.telemetry_sample_seconds,
         position_event_s=settings.telemetry_position_event_seconds,
         planned_timeout_s=settings.telemetry_planned_timeout_seconds,
+        stuck_s=settings.telemetry_mission_stuck_seconds,
         ros=ros,
     )
     planner = get_planner()

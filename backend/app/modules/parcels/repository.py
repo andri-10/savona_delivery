@@ -26,6 +26,11 @@ async def get(session: AsyncSession, parcel_id: uuid.UUID, *, fresh: bool = Fals
     return await session.get(Parcel, parcel_id, populate_existing=fresh)
 
 
+async def lock(session: AsyncSession, parcel_id: uuid.UUID) -> Parcel | None:
+    """Row lock for an admin action (check the state, then change it)."""
+    return await session.get(Parcel, parcel_id, with_for_update=True, populate_existing=True)
+
+
 async def many(
     session: AsyncSession, parcel_ids: Sequence[uuid.UUID], *, lock: bool = False
 ) -> list[Parcel]:

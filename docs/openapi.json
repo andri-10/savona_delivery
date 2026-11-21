@@ -3131,6 +3131,24 @@
             }
           },
           {
+            "name": "on_hold",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "true: parcels held at the retry limit (D18)",
+              "title": "On Hold"
+            },
+            "description": "true: parcels held at the retry limit (D18)"
+          },
+          {
             "name": "q",
             "in": "query",
             "required": false,
@@ -3343,6 +3361,242 @@
         "x-requirements": [
           "AD-1"
         ]
+      }
+    },
+    "/api/v1/admin/parcels/{parcel_id}/release": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Release a parcel held at the retry limit for one more delivery attempt",
+        "description": "D18: a parcel back at the depot after `PARCEL_RETRY_LIMIT` attempts is held (`on_hold`). Releasing it lets planning take it again; if that attempt fails too, it is held again. 409 `parcel_not_on_hold` otherwise. Adds a timeline entry.",
+        "operationId": "admin_release_parcel",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "parcel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Parcel Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminParcelDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-1"
+        ],
+        "x-added": "Retry limit actions (D18, P6)"
+      }
+    },
+    "/api/v1/admin/parcels/{parcel_id}/close": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Close a parcel without a robot delivery (returned to sender, collected, lost)",
+        "description": "For a parcel AT_DEPOT (held or not) or FAILED (e.g. never came back with its robot) → CLOSED with the reason; the customer is told. 409 `parcel_not_closable` while it is announced, planned or on a robot, or already finished. Never moves a robot.",
+        "operationId": "admin_close_parcel",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "parcel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Parcel Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParcelCloseIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminParcelDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-1"
+        ],
+        "x-added": "Retry limit actions (D18, P6)"
       }
     },
     "/api/v1/admin/robots": {
@@ -3924,6 +4178,120 @@
           "AD-3",
           "AD-4"
         ]
+      }
+    },
+    "/api/v1/admin/robots/{robot_id}/home": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Send an idle robot back to its return point (moves the robot)",
+        "description": "Plans a `parking` mission to the robot's return point (depot), e.g. after charging (once it reports IDLE at its charger) or after a stop left it on campus. Same rules as Charge: one open mission per robot, validated by the dispatcher against the robot's live status (battery for the trip included) and sent once with `execute_mission`; never retried. 409 `robot_busy` / `robot_offline` / `robot_unhealthy` / `robot_on_hold` (release it first) / `no_return_destination` / `robot_at_home`; 409 `not_supported` on real robots until B3 is resolved (`TACTILE_CHARGE_VIA_PARKING`).",
+        "operationId": "admin_send_robot_home",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "robot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Robot Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RobotActionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-3",
+          "AD-4"
+        ],
+        "x-added": "Admin send-home action (P6)"
       }
     },
     "/api/v1/admin/robots/{robot_id}/say": {
@@ -4622,6 +4990,243 @@
           "AD-4"
         ],
         "x-added": "Loading confirmation before departure (blocker B10)"
+      }
+    },
+    "/api/v1/admin/missions/{mission_id}/resolve": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Close a mission the robot gives no answer about (records only)",
+        "description": "For a mission stuck in DISPATCHING, DISPATCHED or IN_PROGRESS: ABORTED with `resolved_by_admin`; its parcels go where `parcels_at_depot` says; the robot is put on hold until released. Nothing is sent to the robot and the mission is never resent. 409 `mission_not_running` (not in those states), `dispatch_in_progress` (claimed less than TELEMETRY_DISPATCH_RESOLVE_SECONDS ago), `robot_reports_mission` (telemetry shows the robot driving, or reporting an error while still answering: stop it instead, or let telemetry give the mission up).",
+        "operationId": "admin_resolve_mission",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "mission_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Mission Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MissionResolveIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-4"
+        ],
+        "x-added": "Admin mission recovery (P6): records only, never a robot command"
+      }
+    },
+    "/api/v1/admin/missions/{mission_id}/parcels-back": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Confirm the FAILED parcels of an aborted mission are back at the depot",
+        "description": "For a robot that never reported back at its return point (which would have done this by itself): its FAILED parcels go AT_DEPOT and are planned again, unless they reached the retry limit (D18: held). Parcels already moved on are left alone. Records only. 409 `mission_not_aborted`, `robot_reports_mission` (the robot may still be driving with them: it brings them back itself), `parcels_not_settled` (the mission just ended; retry in a moment).",
+        "operationId": "admin_mission_parcels_back",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "mission_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Mission Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParcelsBackOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-1",
+          "AD-4"
+        ],
+        "x-added": "Admin mission recovery (P6): records only, never a robot command"
       }
     },
     "/api/v1/admin/destinations": {
@@ -5914,6 +6519,404 @@
         ]
       }
     },
+    "/api/v1/admin/alerts": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Admin alerts, most recent first (default: not resolved)",
+        "description": "One alert per code and subject (the parcel, else the robot) until resolved: raising it again increases `count` and `last_at`, and reopens it (state `open`, pushed on the stream again) if it was acknowledged or concerns another mission.",
+        "operationId": "admin_list_alerts",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AlertState"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default: open and acknowledged",
+              "title": "State"
+            },
+            "description": "Default: open and acknowledged"
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AlertCode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "name": "robot_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Robot Id"
+            }
+          },
+          {
+            "name": "parcel_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Parcel Id"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "1-based page number",
+              "default": 1,
+              "title": "Page"
+            },
+            "description": "1-based page number"
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "Items per page",
+              "default": 20,
+              "title": "Size"
+            },
+            "description": "Items per page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_AlertOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-1",
+          "AD-4"
+        ],
+        "x-added": "Alert dedupe and acknowledge/resolve (P6)"
+      }
+    },
+    "/api/v1/admin/alerts/{alert_id}/acknowledge": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Mark an alert as seen (it stays deduplicated until resolved)",
+        "description": "Idempotent. 409 `alert_resolved` for a resolved alert.",
+        "operationId": "admin_acknowledge_alert",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "alert_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Alert Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-1"
+        ],
+        "x-added": "Alert dedupe and acknowledge/resolve (P6)"
+      }
+    },
+    "/api/v1/admin/alerts/{alert_id}/resolve": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Close an alert: the next occurrence opens a new one",
+        "description": "Idempotent. Only the alert changes: robots, missions and parcels have their own admin actions.",
+        "operationId": "admin_resolve_alert",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "alert_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Alert Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-1"
+        ],
+        "x-added": "Alert dedupe and acknowledge/resolve (P6)"
+      }
+    },
     "/api/v1/customer/stream": {
       "get": {
         "tags": [
@@ -6166,6 +7169,9 @@
                           },
                           {
                             "$ref": "#/components/schemas/AlertEvent"
+                          },
+                          {
+                            "$ref": "#/components/schemas/AlertUpdatedEvent"
                           }
                         ],
                         "discriminator": {
@@ -6177,7 +7183,8 @@
                             "robot.position": "#/components/schemas/RobotPositionEvent",
                             "mission.updated": "#/components/schemas/MissionUpdatedEvent",
                             "planning.run": "#/components/schemas/PlanningRunEvent",
-                            "alert": "#/components/schemas/AlertEvent"
+                            "alert": "#/components/schemas/AlertEvent",
+                            "alert.updated": "#/components/schemas/AlertUpdatedEvent"
                           }
                         },
                         "title": "Streamitem Admin Stream"
@@ -6271,6 +7278,7 @@
           "validation_failed",
           "robot_error",
           "robot_offline",
+          "resolved_by_admin",
           "unknown"
         ],
         "title": "AbortReason",
@@ -6552,6 +7560,22 @@
             "title": "Attempts",
             "description": "Delivery attempts so far (retry limit, D18)"
           },
+          "on_hold": {
+            "type": "boolean",
+            "title": "On Hold",
+            "description": "AT_DEPOT but not planned: it reached the retry limit (PARCEL_RETRY_LIMIT) and waits for an admin to release it or close it"
+          },
+          "closed_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParcelCloseReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when CLOSED"
+          },
           "arrived_at": {
             "anyOf": [
               {
@@ -6644,6 +7668,8 @@
           "robot_name",
           "mission_id",
           "attempts",
+          "on_hold",
+          "closed_reason",
           "arrived_at",
           "delivered_at",
           "updated_at",
@@ -6752,6 +7778,22 @@
             "title": "Attempts",
             "description": "Delivery attempts so far (retry limit, D18)"
           },
+          "on_hold": {
+            "type": "boolean",
+            "title": "On Hold",
+            "description": "AT_DEPOT but not planned: it reached the retry limit (PARCEL_RETRY_LIMIT) and waits for an admin to release it or close it"
+          },
+          "closed_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParcelCloseReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when CLOSED"
+          },
           "arrived_at": {
             "anyOf": [
               {
@@ -6796,6 +7838,8 @@
           "robot_name",
           "mission_id",
           "attempts",
+          "on_hold",
+          "closed_reason",
           "arrived_at",
           "delivered_at",
           "updated_at"
@@ -6832,7 +7876,8 @@
           "retry_limit_reached",
           "event_handler_failed",
           "planner_failed",
-          "mission_aborted"
+          "mission_aborted",
+          "mission_stuck"
         ],
         "title": "AlertCode"
       },
@@ -6852,10 +7897,16 @@
         "required": [
           "alert"
         ],
-        "title": "AlertEvent"
+        "title": "AlertEvent",
+        "description": "A new alert, or one reopened by a repeat (acknowledged before, or another mission).\nPlain repeats of an open alert are not sent: replace by `alert.id`."
       },
       "AlertOut": {
         "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
           "severity": {
             "type": "string",
             "enum": [
@@ -6897,20 +7948,105 @@
             ],
             "title": "Parcel Id"
           },
+          "mission_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mission Id",
+            "description": "The mission concerned, when there is one"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AlertState"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "description": "Times raised while unresolved"
+          },
           "at": {
             "type": "string",
             "format": "date-time",
-            "title": "At"
+            "title": "At",
+            "description": "First raised"
+          },
+          "last_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last At",
+            "description": "Last raised"
+          },
+          "acknowledged_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acknowledged At"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
           }
         },
         "type": "object",
         "required": [
+          "id",
           "severity",
           "code",
           "message",
-          "at"
+          "state",
+          "count",
+          "at",
+          "last_at"
         ],
-        "title": "AlertOut"
+        "title": "AlertOut",
+        "description": "One stored alert: at most one unresolved alert per kind and subject (the parcel, else\nthe robot, else the failed event) until an admin resolves it. Raising it again raises\n`count`; it also reopens an acknowledged alert (and is pushed again), as does a repeat about\nanother mission (`mission_id` then shows the latest)."
+      },
+      "AlertState": {
+        "type": "string",
+        "enum": [
+          "open",
+          "acknowledged",
+          "resolved"
+        ],
+        "title": "AlertState"
+      },
+      "AlertUpdatedEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "alert.updated",
+            "title": "Type",
+            "default": "alert.updated"
+          },
+          "alert": {
+            "$ref": "#/components/schemas/AlertOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alert"
+        ],
+        "title": "AlertUpdatedEvent",
+        "description": "An admin acknowledged or resolved an alert: replace it in lists by `alert.id`."
       },
       "AssignedRobotOut": {
         "properties": {
@@ -8544,6 +9680,20 @@
         ],
         "title": "MissionOut"
       },
+      "MissionResolveIn": {
+        "properties": {
+          "parcels_at_depot": {
+            "type": "boolean",
+            "title": "Parcels At Depot",
+            "description": "true: the staff have the mission's parcels at the depot (the robot never left, or was unloaded) → they are planned again; false: they are with the robot → FAILED until it is back at its depot or `parcels-back` is called"
+          }
+        },
+        "type": "object",
+        "required": [
+          "parcels_at_depot"
+        ],
+        "title": "MissionResolveIn"
+      },
       "MissionState": {
         "type": "string",
         "enum": [
@@ -8639,7 +9789,7 @@
                 "type": "null"
               }
             ],
-            "description": "Null for the return point"
+            "description": "Null for the return point and for a parking mission's destination"
           }
         },
         "type": "object",
@@ -8815,7 +9965,9 @@
           "parcel_on_its_way",
           "robot_at_stop",
           "parcel_delivered",
-          "parcel_failed"
+          "parcel_failed",
+          "parcel_held",
+          "parcel_closed"
         ],
         "title": "NotificationType"
       },
@@ -8880,6 +10032,37 @@
           "size"
         ],
         "title": "Page[AdminParcelOut]"
+      },
+      "Page_AlertOut_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AlertOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "title": "Page[AlertOut]"
       },
       "Page_BuildingAdminOut_": {
         "properties": {
@@ -9129,6 +10312,27 @@
         ],
         "title": "Page[VanArrivalOut]"
       },
+      "ParcelCloseIn": {
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/ParcelCloseReason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "ParcelCloseIn"
+      },
+      "ParcelCloseReason": {
+        "type": "string",
+        "enum": [
+          "returned_to_sender",
+          "collected_at_depot",
+          "lost"
+        ],
+        "title": "ParcelCloseReason"
+      },
       "ParcelIntakeIn": {
         "properties": {
           "parcels": {
@@ -9237,7 +10441,8 @@
           "ASSIGNED",
           "OUT_FOR_DELIVERY",
           "DELIVERED",
-          "FAILED"
+          "FAILED",
+          "CLOSED"
         ],
         "title": "ParcelState"
       },
@@ -9291,6 +10496,30 @@
           "parcel"
         ],
         "title": "ParcelUpdatedEvent"
+      },
+      "ParcelsBackOut": {
+        "properties": {
+          "mission_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Mission Id"
+          },
+          "parcel_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Parcel Ids",
+            "description": "Parcels moved FAILED → AT_DEPOT"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mission_id",
+          "parcel_ids"
+        ],
+        "title": "ParcelsBackOut"
       },
       "PasswordResetConfirmIn": {
         "properties": {
@@ -9667,6 +10896,7 @@
           "ChargingCompleted",
           "TimeWindowUpdated",
           "ParcelsBackAtDepot",
+          "ParcelReleased",
           "RobotIdle",
           "Scheduled",
           "EnergySettingsChanged",
@@ -9836,6 +11066,7 @@
             "type": "string",
             "enum": [
               "charge",
+              "home",
               "say",
               "hold",
               "release"

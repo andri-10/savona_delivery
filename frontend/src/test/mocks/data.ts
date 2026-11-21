@@ -41,6 +41,7 @@ export const ids = {
   notifications: { onItsWay: uuid("a4", 1), atDepot: uuid("a4", 2), delivered: uuid("a4", 3) },
   equipment: { pv: uuid("a5", 1), base: uuid("a5", 2), storage: uuid("a5", 3) },
   windows: { mon: uuid("a6", 1), wed: uuid("a6", 2), fri: uuid("a6", 3) },
+  alerts: { unmatched: uuid("a7", 1), battery: uuid("a7", 2) },
 } as const;
 
 // ---------- buildings & destinations (meters in the robot map frame) ----------
@@ -123,7 +124,7 @@ export const parcels: Parcel[] = [
   {
     id: P.giuliaLocked, tracking_code: "RVX-2026-118734", state: "OUT_FOR_DELIVERY", delivery_method: "locked", weight_kg: 2.4,
     customer_id: C.giulia, customer_user_id: ids.users.customer, customer_name: "Giulia Rossi", building_name: buildingName(B.b2),
-    robot_id: R.tr41, robot_name: "tr4-1", mission_id: ids.missions.tr41, attempts: 1, arrived_at: at(-95), delivered_at: null, updated_at: at(-6),
+    robot_id: R.tr41, robot_name: "tr4-1", mission_id: ids.missions.tr41, attempts: 1, on_hold: false, closed_reason: null, arrived_at: at(-95), delivered_at: null, updated_at: at(-6),
     recipient_email: "giulia.rossi@example.org", van_arrival_id: ids.arrivals.today, courier_company: "Riviera Express",
     shelf: "locked", stop_seq: 1, eta: at(4),
     timeline: timeline(["ANNOUNCED", -180], ["AT_DEPOT", -95], ["ASSIGNED", -12], ["OUT_FOR_DELIVERY", -6]),
@@ -131,7 +132,7 @@ export const parcels: Parcel[] = [
   {
     id: P.giuliaOpen, tracking_code: "RVX-2026-118735", state: "AT_DEPOT", delivery_method: "open", weight_kg: 0.8,
     customer_id: C.giulia, customer_user_id: ids.users.customer, customer_name: "Giulia Rossi", building_name: buildingName(B.b2),
-    robot_id: null, robot_name: null, mission_id: null, attempts: 0, arrived_at: at(-95), delivered_at: null, updated_at: at(-95),
+    robot_id: null, robot_name: null, mission_id: null, attempts: 0, on_hold: false, closed_reason: null, arrived_at: at(-95), delivered_at: null, updated_at: at(-95),
     recipient_email: "giulia.rossi@example.org", van_arrival_id: ids.arrivals.today, courier_company: "Riviera Express",
     shelf: null, stop_seq: null, eta: null,
     timeline: timeline(["ANNOUNCED", -180], ["AT_DEPOT", -95]),
@@ -139,7 +140,7 @@ export const parcels: Parcel[] = [
   {
     id: P.giuliaDelivered, tracking_code: "RVX-2026-117002", state: "DELIVERED", delivery_method: "open", weight_kg: 1.1,
     customer_id: C.giulia, customer_user_id: ids.users.customer, customer_name: "Giulia Rossi", building_name: buildingName(B.b2),
-    robot_id: R.tr32, robot_name: "tr3-2", mission_id: ids.missions.done, attempts: 1, arrived_at: at(-60 * 26), delivered_at: at(-60 * 24), updated_at: at(-60 * 24),
+    robot_id: R.tr32, robot_name: "tr3-2", mission_id: ids.missions.done, attempts: 1, on_hold: false, closed_reason: null, arrived_at: at(-60 * 26), delivered_at: at(-60 * 24), updated_at: at(-60 * 24),
     recipient_email: "giulia.rossi@example.org", van_arrival_id: ids.arrivals.today, courier_company: "Riviera Express",
     shelf: "top", stop_seq: 1, eta: null,
     timeline: timeline(["ANNOUNCED", -60 * 27], ["AT_DEPOT", -60 * 26], ["ASSIGNED", -60 * 24 - 30], ["OUT_FOR_DELIVERY", -60 * 24 - 25], ["DELIVERED", -60 * 24]),
@@ -147,7 +148,7 @@ export const parcels: Parcel[] = [
   {
     id: P.marco, tracking_code: "RVX-2026-118736", state: "OUT_FOR_DELIVERY", delivery_method: "open", weight_kg: 4.9,
     customer_id: C.marco, customer_user_id: null, customer_name: "Marco Bianchi", building_name: buildingName(B.b4),
-    robot_id: R.tr31, robot_name: "tr3-1", mission_id: ids.missions.tr31, attempts: 1, arrived_at: at(-95), delivered_at: null, updated_at: at(-9),
+    robot_id: R.tr31, robot_name: "tr3-1", mission_id: ids.missions.tr31, attempts: 1, on_hold: false, closed_reason: null, arrived_at: at(-95), delivered_at: null, updated_at: at(-9),
     recipient_email: "marco.bianchi@example.org", van_arrival_id: ids.arrivals.today, courier_company: "Riviera Express",
     shelf: "middle", stop_seq: 2, eta: at(7),
     timeline: timeline(["ANNOUNCED", -180], ["AT_DEPOT", -95], ["ASSIGNED", -14], ["OUT_FOR_DELIVERY", -9]),
@@ -155,7 +156,7 @@ export const parcels: Parcel[] = [
   {
     id: P.sara, tracking_code: "RVX-2026-118737", state: "AT_DEPOT", delivery_method: "open", weight_kg: 3.2,
     customer_id: C.sara, customer_user_id: null, customer_name: "Sara Conti", building_name: buildingName(B.b1),
-    robot_id: null, robot_name: null, mission_id: null, attempts: 1, arrived_at: at(-95), delivered_at: null, updated_at: at(-20),
+    robot_id: null, robot_name: null, mission_id: null, attempts: 1, on_hold: false, closed_reason: null, arrived_at: at(-95), delivered_at: null, updated_at: at(-20),
     recipient_email: "sara.conti@example.org", van_arrival_id: ids.arrivals.today, courier_company: "Riviera Express",
     shelf: null, stop_seq: null, eta: null,
     timeline: timeline(["ANNOUNCED", -180], ["AT_DEPOT", -95], ["ASSIGNED", -60], ["OUT_FOR_DELIVERY", -55], ["FAILED", -22, "Not collected within the wait time"], ["AT_DEPOT", -20, "Back at the depot, will be re-planned"]),
@@ -163,7 +164,7 @@ export const parcels: Parcel[] = [
   {
     id: P.saraDelivered, tracking_code: "RVX-2026-118739", state: "DELIVERED", delivery_method: "open", weight_kg: 1.7,
     customer_id: C.sara, customer_user_id: null, customer_name: "Sara Conti", building_name: buildingName(B.b1),
-    robot_id: R.tr31, robot_name: "tr3-1", mission_id: ids.missions.tr31, attempts: 1, arrived_at: at(-95), delivered_at: at(-1), updated_at: at(-1),
+    robot_id: R.tr31, robot_name: "tr3-1", mission_id: ids.missions.tr31, attempts: 1, on_hold: false, closed_reason: null, arrived_at: at(-95), delivered_at: at(-1), updated_at: at(-1),
     recipient_email: "sara.conti@example.org", van_arrival_id: ids.arrivals.today, courier_company: "Riviera Express",
     shelf: "top", stop_seq: 1, eta: null,
     timeline: timeline(["ANNOUNCED", -180], ["AT_DEPOT", -95], ["ASSIGNED", -14], ["OUT_FOR_DELIVERY", -9], ["DELIVERED", -1]),
@@ -171,7 +172,7 @@ export const parcels: Parcel[] = [
   {
     id: P.unmatched, tracking_code: "RVX-2026-118738", state: "ANNOUNCED", delivery_method: "open", weight_kg: 0.5,
     customer_id: null, customer_user_id: null, customer_name: null, building_name: null,
-    robot_id: null, robot_name: null, mission_id: null, attempts: 0, arrived_at: null, delivered_at: null, updated_at: at(-180),
+    robot_id: null, robot_name: null, mission_id: null, attempts: 0, on_hold: false, closed_reason: null, arrived_at: null, delivered_at: null, updated_at: at(-180),
     recipient_email: "unknown.person@example.org", van_arrival_id: ids.arrivals.later, courier_company: "Riviera Express",
     shelf: null, stop_seq: null, eta: null,
     timeline: timeline(["ANNOUNCED", -180]),
@@ -472,3 +473,38 @@ export const me: Record<"customer" | "courier" | "admin", Schemas["MeOut"]> = {
     customer: null, courier: null, created_at: at(-60 * 24 * 90),
   },
 };
+
+// ---------- admin alerts (one per code and parcel/robot until resolved) ----------
+
+export const alerts: Schemas["AlertOut"][] = [
+  {
+    id: ids.alerts.unmatched,
+    severity: "warning",
+    code: "unmatched_recipient",
+    message: "A parcel was entered for an email without a verified customer; it will not be delivered until that customer signs up and verifies.",
+    robot_id: null,
+    parcel_id: ids.parcels.unmatched,
+    mission_id: null,
+    state: "open",
+    count: 1,
+    at: at(-95),
+    last_at: at(-95),
+    acknowledged_at: null,
+    resolved_at: null,
+  },
+  {
+    id: ids.alerts.battery,
+    severity: "warning",
+    code: "battery_low",
+    message: "A robot's battery is low.",
+    robot_id: ids.robots.tr32,
+    parcel_id: null,
+    mission_id: null,
+    state: "acknowledged",
+    count: 2,
+    at: at(-50),
+    last_at: at(-20),
+    acknowledged_at: at(-45),
+    resolved_at: null,
+  },
+];

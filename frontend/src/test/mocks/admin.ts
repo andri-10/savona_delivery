@@ -2,6 +2,7 @@
 import { HttpResponse } from "msw";
 
 import {
+  alerts,
   at,
   buildings,
   customerDetail,
@@ -53,12 +54,14 @@ export const adminHandlers = [
     const customerId = query.get("customer_id");
     const robotId = query.get("robot_id");
     const locked = query.get("requires_locked");
+    const onHold = query.get("on_hold");
     const q = query.get("q")?.toLowerCase();
     const rows = parcels
       .filter((p) => states.length === 0 || states.includes(p.state))
       .filter((p) => !customerId || p.customer_id === customerId)
       .filter((p) => !robotId || p.robot_id === robotId)
       .filter((p) => locked === null || (p.delivery_method === "locked") === (locked === "true"))
+      .filter((p) => onHold === null || p.on_hold === (onHold === "true"))
       .filter((p) => !q || p.tracking_code.toLowerCase().includes(q))
       .map(toAdminParcel);
     return response(200).json(paginate(rows, request.url));
@@ -66,6 +69,31 @@ export const adminHandlers = [
   http.get("/api/v1/admin/parcels/{parcel_id}", ({ params, response }) => {
     const p = parcels.find((x) => x.id === params.parcel_id);
     return p ? response(200).json(toAdminParcelDetail(p)) : response(404).json(notFound("Parcel"));
+  }),
+  // D18: parcels held at the retry limit wait for an admin (release or close)
+  http.post("/api/v1/admin/parcels/{parcel_id}/release", ({ params, response }) => {
+    const p = parcels.find((x) => x.id === params.parcel_id);
+    if (!p) return response(404).json(notFound("Parcel"));
+    if (p.state !== "AT_DEPOT" || !p.on_hold) {
+      return response(409).json({ code: "parcel_not_on_hold", message: "Only a parcel held at the depot can be released", details: null });
+    }
+    p.on_hold = false;
+    p.timeline.push({ state: "AT_DEPOT", at: at(0), note: "Released by the campus staff for another delivery attempt" });
+    return response(200).json(toAdminParcelDetail(p));
+  }),
+  http.post("/api/v1/admin/parcels/{parcel_id}/close", async ({ params, request, response }) => {
+    const p = parcels.find((x) => x.id === params.parcel_id);
+    if (!p) return response(404).json(notFound("Parcel"));
+    const { reason } = await request.json();
+    if (p.state !== "AT_DEPOT" && p.state !== "FAILED") {
+      return response(409).json({ code: "parcel_not_closable", message: "Only a parcel at the depot or a failed one can be closed", details: { state: p.state } });
+    }
+    const notes = { returned_to_sender: "Returned to the sender", collected_at_depot: "Collected at the campus depot", lost: "Closed by the campus staff: it could not be delivered" };
+    p.state = "CLOSED";
+    p.closed_reason = reason;
+    p.on_hold = false;
+    p.timeline.push({ state: "CLOSED", at: at(0), note: notes[reason] });
+    return response(200).json(toAdminParcelDetail(p));
   }),
 
   // ---- customers & buildings (AD-2)
@@ -161,6 +189,14 @@ export const adminHandlers = [
     }
     return response(202).json(accepted(r.id, "charge"));
   }),
+  http.post("/api/v1/admin/robots/{robot_id}/home", ({ params, response }) => {
+    const r = robots.find((x) => x.id === params.robot_id);
+    if (!r) return response(404).json(notFound("Robot"));
+    if (r.state !== "IDLE") {
+      return response(409).json({ code: "robot_busy", message: `${r.name} is ${r.state.toLowerCase()}`, details: null });
+    }
+    return response(202).json(accepted(r.id, "home"));
+  }),
   http.post("/api/v1/admin/robots/{robot_id}/say", ({ params, response }) =>
     robots.some((r) => r.id === params.robot_id)
       ? response(202).json(accepted(params.robot_id, "say"))
@@ -188,6 +224,39 @@ export const adminHandlers = [
     }
     m.loaded_at = m.loaded_at ?? at(0);
     return response(200).json(toMission(m));
+  }),
+  // Mission recovery: records only (the mock robots never answer, so DELIVERING ones refuse)
+  http.post("/api/v1/admin/missions/{mission_id}/resolve", ({ params, response }) => {
+    const m = missions.find((x) => x.id === params.mission_id);
+    if (!m) return response(404).json(notFound("Mission"));
+    if (!["DISPATCHING", "DISPATCHED", "IN_PROGRESS"].includes(m.state)) {
+      return response(409).json({ code: "mission_not_running", message: "Only a mission that left PLANNED and has not ended can be resolved", details: { state: m.state } });
+    }
+    const robot = robots.find((r) => r.id === m.robot_id);
+    if (robot && ["DELIVERING", "RETURNING", "GOING_TO_CHARGE"].includes(robot.state)) {
+      return response(409).json({ code: "robot_reports_mission", message: "Telemetry shows the robot driving a mission: stop it instead", details: null });
+    }
+    m.state = "ABORTED";
+    m.aborted_reason = "resolved_by_admin";
+    m.finished_at = at(0);
+    if (robot) {
+      robot.on_hold = true;
+      robot.hold_reason = "admin: mission resolved";
+    }
+    return response(200).json(m);
+  }),
+  http.post("/api/v1/admin/missions/{mission_id}/parcels-back", ({ params, response }) => {
+    const m = missions.find((x) => x.id === params.mission_id);
+    if (!m) return response(404).json(notFound("Mission"));
+    if (m.state !== "ABORTED") {
+      return response(409).json({ code: "mission_not_aborted", message: "Only the parcels of an aborted mission are held for their robot", details: { state: m.state } });
+    }
+    const moved = parcels.filter((p) => p.mission_id === m.id && p.state === "FAILED");
+    for (const p of moved) {
+      p.state = "AT_DEPOT";
+      p.timeline.push({ state: "AT_DEPOT", at: at(0), note: "Back at the depot (confirmed by the campus staff)" });
+    }
+    return response(200).json({ mission_id: m.id, parcel_ids: moved.map((p) => p.id) });
   }),
   http.get("/api/v1/admin/missions", ({ request, query, response }) => {
     const robotId = query.get("robot_id");
@@ -261,6 +330,43 @@ export const adminHandlers = [
   http.get("/api/v1/admin/planning/kpis", ({ query, response }) =>
     response(200).json(kpis(query.get("from") ?? at(-60 * 12), query.get("to") ?? at(0))),
   ),
+
+  // ---- alerts (deduplicated per code and parcel/robot until resolved)
+  http.get("/api/v1/admin/alerts", ({ request, query, response }) => {
+    const states = query.getAll("state");
+    const wanted = states.length ? states : ["open", "acknowledged"];
+    const code = query.get("code");
+    const robotId = query.get("robot_id");
+    const parcelId = query.get("parcel_id");
+    const rows = alerts
+      .filter((a) => wanted.includes(a.state))
+      .filter((a) => !code || a.code === code)
+      .filter((a) => !robotId || a.robot_id === robotId)
+      .filter((a) => !parcelId || a.parcel_id === parcelId);
+    return response(200).json(paginate(rows, request.url));
+  }),
+  http.post("/api/v1/admin/alerts/{alert_id}/acknowledge", ({ params, response }) => {
+    const a = alerts.find((x) => x.id === params.alert_id);
+    if (!a) return response(404).json(notFound("Alert"));
+    if (a.state === "resolved") {
+      return response(409).json({ code: "alert_resolved", message: "The alert is already resolved", details: null });
+    }
+    if (a.state === "open") {
+      a.state = "acknowledged";
+      a.acknowledged_at = at(0);
+    }
+    return response(200).json(a);
+  }),
+  http.post("/api/v1/admin/alerts/{alert_id}/resolve", ({ params, response }) => {
+    const a = alerts.find((x) => x.id === params.alert_id);
+    if (!a) return response(404).json(notFound("Alert"));
+    if (a.state !== "resolved") {
+      a.acknowledged_at ??= at(0);
+      a.state = "resolved";
+      a.resolved_at = at(0);
+    }
+    return response(200).json(a);
+  }),
 
   // ---- live updates: robots on a mission move a little every 2 s
   http.get("/api/v1/admin/stream", () => {

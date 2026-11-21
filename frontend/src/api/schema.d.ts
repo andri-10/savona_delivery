@@ -503,6 +503,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/parcels/{parcel_id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Release a parcel held at the retry limit for one more delivery attempt
+         * @description D18: a parcel back at the depot after `PARCEL_RETRY_LIMIT` attempts is held (`on_hold`). Releasing it lets planning take it again; if that attempt fails too, it is held again. 409 `parcel_not_on_hold` otherwise. Adds a timeline entry.
+         */
+        post: operations["admin_release_parcel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/parcels/{parcel_id}/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close a parcel without a robot delivery (returned to sender, collected, lost)
+         * @description For a parcel AT_DEPOT (held or not) or FAILED (e.g. never came back with its robot) → CLOSED with the reason; the customer is told. 409 `parcel_not_closable` while it is announced, planned or on a robot, or already finished. Never moves a robot.
+         */
+        post: operations["admin_close_parcel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/robots": {
         parameters: {
             query?: never;
@@ -588,6 +628,26 @@ export interface paths {
          * @description Plans a `parking` mission to the robot's charging destination (blocker B3) under a per-robot lock; one open mission per robot, so a double click is a 409. The worker's dispatcher validates it against the robot's live status like every mission (planning/validation.py, parking branch: online, healthy, own charger, `loop_mission` false) and sends it once through `RobotGateway.go_charge`; a refusal there aborts the mission (`validation_failed`). Never retried automatically. 409 `robot_busy` / `robot_offline` / `robot_unhealthy` / `robot_on_hold` / `no_charging_destination`; 409 `not_supported` on real robots until B3 is resolved (`TACTILE_CHARGE_VIA_PARKING`). Once charged (battery_state on rosbridge, else the battery heuristic) at e_max(L) or more, planning sends the robot back to its return point.
          */
         post: operations["admin_charge_robot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/robots/{robot_id}/home": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send an idle robot back to its return point (moves the robot)
+         * @description Plans a `parking` mission to the robot's return point (depot), e.g. after charging (once it reports IDLE at its charger) or after a stop left it on campus. Same rules as Charge: one open mission per robot, validated by the dispatcher against the robot's live status (battery for the trip included) and sent once with `execute_mission`; never retried. 409 `robot_busy` / `robot_offline` / `robot_unhealthy` / `robot_on_hold` (release it first) / `no_return_destination` / `robot_at_home`; 409 `not_supported` on real robots until B3 is resolved (`TACTILE_CHARGE_VIA_PARKING`).
+         */
+        post: operations["admin_send_robot_home"];
         delete?: never;
         options?: never;
         head?: never;
@@ -696,6 +756,46 @@ export interface paths {
          * @description With real robots a planned delivery waits for this; dispatch then validates and sends it once. 409 `mission_not_planned` once it has left or ended.
          */
         post: operations["admin_confirm_mission_loaded"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/missions/{mission_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close a mission the robot gives no answer about (records only)
+         * @description For a mission stuck in DISPATCHING, DISPATCHED or IN_PROGRESS: ABORTED with `resolved_by_admin`; its parcels go where `parcels_at_depot` says; the robot is put on hold until released. Nothing is sent to the robot and the mission is never resent. 409 `mission_not_running` (not in those states), `dispatch_in_progress` (claimed less than TELEMETRY_DISPATCH_RESOLVE_SECONDS ago), `robot_reports_mission` (telemetry shows the robot driving, or reporting an error while still answering: stop it instead, or let telemetry give the mission up).
+         */
+        post: operations["admin_resolve_mission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/missions/{mission_id}/parcels-back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm the FAILED parcels of an aborted mission are back at the depot
+         * @description For a robot that never reported back at its return point (which would have done this by itself): its FAILED parcels go AT_DEPOT and are planned again, unless they reached the retry limit (D18: held). Parcels already moved on are left alone. Records only. 409 `mission_not_aborted`, `robot_reports_mission` (the robot may still be driving with them: it brings them back itself), `parcels_not_settled` (the mission just ended; retry in a moment).
+         */
+        post: operations["admin_mission_parcels_back"];
         delete?: never;
         options?: never;
         head?: never;
@@ -928,6 +1028,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Admin alerts, most recent first (default: not resolved)
+         * @description One alert per code and subject (the parcel, else the robot) until resolved: raising it again increases `count` and `last_at`, and reopens it (state `open`, pushed on the stream again) if it was acknowledged or concerns another mission.
+         */
+        get: operations["admin_list_alerts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/alerts/{alert_id}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark an alert as seen (it stays deduplicated until resolved)
+         * @description Idempotent. 409 `alert_resolved` for a resolved alert.
+         */
+        post: operations["admin_acknowledge_alert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/alerts/{alert_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close an alert: the next occurrence opens a new one
+         * @description Idempotent. Only the alert changes: robots, missions and parcels have their own admin actions.
+         */
+        post: operations["admin_resolve_alert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/customer/stream": {
         parameters: {
             query?: never;
@@ -977,7 +1137,7 @@ export interface components {
          * @description Fixed reasons only: free text could carry robot URLs/IPs from exception messages.
          * @enum {string}
          */
-        AbortReason: "stopped_by_admin" | "stopped_on_robot" | "dispatch_failed" | "validation_failed" | "robot_error" | "robot_offline" | "unknown";
+        AbortReason: "stopped_by_admin" | "stopped_on_robot" | "dispatch_failed" | "validation_failed" | "robot_error" | "robot_offline" | "resolved_by_admin" | "unknown";
         /** AccessCodeOut */
         AccessCodeOut: {
             /**
@@ -1102,6 +1262,13 @@ export interface components {
              * @description Delivery attempts so far (retry limit, D18)
              */
             attempts: number;
+            /**
+             * On Hold
+             * @description AT_DEPOT but not planned: it reached the retry limit (PARCEL_RETRY_LIMIT) and waits for an admin to release it or close it
+             */
+            on_hold: boolean;
+            /** @description Set when CLOSED */
+            closed_reason: components["schemas"]["ParcelCloseReason"] | null;
             /** Arrived At */
             arrived_at: string | null;
             /** Delivered At */
@@ -1159,6 +1326,13 @@ export interface components {
              * @description Delivery attempts so far (retry limit, D18)
              */
             attempts: number;
+            /**
+             * On Hold
+             * @description AT_DEPOT but not planned: it reached the retry limit (PARCEL_RETRY_LIMIT) and waits for an admin to release it or close it
+             */
+            on_hold: boolean;
+            /** @description Set when CLOSED */
+            closed_reason: components["schemas"]["ParcelCloseReason"] | null;
             /** Arrived At */
             arrived_at: string | null;
             /** Delivered At */
@@ -1182,8 +1356,12 @@ export interface components {
          * AlertCode
          * @enum {string}
          */
-        AlertCode: "robot_offline" | "robot_error" | "battery_low" | "dispatch_failed" | "plan_rejected" | "unmatched_recipient" | "retry_limit_reached" | "event_handler_failed" | "planner_failed" | "mission_aborted";
-        /** AlertEvent */
+        AlertCode: "robot_offline" | "robot_error" | "battery_low" | "dispatch_failed" | "plan_rejected" | "unmatched_recipient" | "retry_limit_reached" | "event_handler_failed" | "planner_failed" | "mission_aborted" | "mission_stuck";
+        /**
+         * AlertEvent
+         * @description A new alert, or one reopened by a repeat (acknowledged before, or another mission).
+         *     Plain repeats of an open alert are not sent: replace by `alert.id`.
+         */
         AlertEvent: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -1192,8 +1370,19 @@ export interface components {
             type: "alert";
             alert: components["schemas"]["AlertOut"];
         };
-        /** AlertOut */
+        /**
+         * AlertOut
+         * @description One stored alert: at most one unresolved alert per kind and subject (the parcel, else
+         *     the robot, else the failed event) until an admin resolves it. Raising it again raises
+         *     `count`; it also reopens an acknowledged alert (and is pushed again), as does a repeat about
+         *     another mission (`mission_id` then shows the latest).
+         */
         AlertOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
             /**
              * Severity
              * @enum {string}
@@ -1210,10 +1399,49 @@ export interface components {
             /** Parcel Id */
             parcel_id?: string | null;
             /**
+             * Mission Id
+             * @description The mission concerned, when there is one
+             */
+            mission_id?: string | null;
+            state: components["schemas"]["AlertState"];
+            /**
+             * Count
+             * @description Times raised while unresolved
+             */
+            count: number;
+            /**
              * At
              * Format: date-time
+             * @description First raised
              */
             at: string;
+            /**
+             * Last At
+             * Format: date-time
+             * @description Last raised
+             */
+            last_at: string;
+            /** Acknowledged At */
+            acknowledged_at?: string | null;
+            /** Resolved At */
+            resolved_at?: string | null;
+        };
+        /**
+         * AlertState
+         * @enum {string}
+         */
+        AlertState: "open" | "acknowledged" | "resolved";
+        /**
+         * AlertUpdatedEvent
+         * @description An admin acknowledged or resolved an alert: replace it in lists by `alert.id`.
+         */
+        AlertUpdatedEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "alert.updated";
+            alert: components["schemas"]["AlertOut"];
         };
         /**
          * AssignedRobotOut
@@ -1897,6 +2125,14 @@ export interface components {
             /** Finished At */
             finished_at: string | null;
         };
+        /** MissionResolveIn */
+        MissionResolveIn: {
+            /**
+             * Parcels At Depot
+             * @description true: the staff have the mission's parcels at the depot (the robot never left, or was unloaded) → they are planned again; false: they are with the robot → FAILED until it is back at its depot or `parcels-back` is called
+             */
+            parcels_at_depot: boolean;
+        };
         /**
          * MissionState
          * @enum {string}
@@ -1928,7 +2164,7 @@ export interface components {
             arrived_at: string | null;
             /** Left At */
             left_at: string | null;
-            /** @description Null for the return point */
+            /** @description Null for the return point and for a parking mission's destination */
             outcome: components["schemas"]["StopOutcome"] | null;
         };
         /**
@@ -1997,7 +2233,7 @@ export interface components {
          * NotificationType
          * @enum {string}
          */
-        NotificationType: "parcel_at_depot" | "parcel_removed" | "parcel_on_its_way" | "robot_at_stop" | "parcel_delivered" | "parcel_failed";
+        NotificationType: "parcel_at_depot" | "parcel_removed" | "parcel_on_its_way" | "robot_at_stop" | "parcel_delivered" | "parcel_failed" | "parcel_held" | "parcel_closed";
         /** Page[AdminCustomerOut] */
         Page_AdminCustomerOut_: {
             /** Items */
@@ -2013,6 +2249,17 @@ export interface components {
         Page_AdminParcelOut_: {
             /** Items */
             items: components["schemas"]["AdminParcelOut"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Size */
+            size: number;
+        };
+        /** Page[AlertOut] */
+        Page_AlertOut_: {
+            /** Items */
+            items: components["schemas"]["AlertOut"][];
             /** Total */
             total: number;
             /** Page */
@@ -2108,6 +2355,15 @@ export interface components {
             /** Size */
             size: number;
         };
+        /** ParcelCloseIn */
+        ParcelCloseIn: {
+            reason: components["schemas"]["ParcelCloseReason"];
+        };
+        /**
+         * ParcelCloseReason
+         * @enum {string}
+         */
+        ParcelCloseReason: "returned_to_sender" | "collected_at_depot" | "lost";
         /** ParcelIntakeIn */
         ParcelIntakeIn: {
             /** Parcels */
@@ -2167,7 +2423,7 @@ export interface components {
          * ParcelState
          * @enum {string}
          */
-        ParcelState: "ANNOUNCED" | "AT_DEPOT" | "ASSIGNED" | "OUT_FOR_DELIVERY" | "DELIVERED" | "FAILED";
+        ParcelState: "ANNOUNCED" | "AT_DEPOT" | "ASSIGNED" | "OUT_FOR_DELIVERY" | "DELIVERED" | "FAILED" | "CLOSED";
         /** ParcelSummaryOut */
         ParcelSummaryOut: {
             /**
@@ -2193,6 +2449,19 @@ export interface components {
              */
             type: "parcel.updated";
             parcel: components["schemas"]["CustomerParcelOut"];
+        };
+        /** ParcelsBackOut */
+        ParcelsBackOut: {
+            /**
+             * Mission Id
+             * Format: uuid
+             */
+            mission_id: string;
+            /**
+             * Parcel Ids
+             * @description Parcels moved FAILED → AT_DEPOT
+             */
+            parcel_ids: string[];
         };
         /** PasswordResetConfirmIn */
         PasswordResetConfirmIn: {
@@ -2361,7 +2630,7 @@ export interface components {
          * PlanningTrigger
          * @enum {string}
          */
-        PlanningTrigger: "ParcelsArrived" | "RobotArrivedAtStop" | "MissionFinished" | "MissionAborted" | "BatteryLow" | "ChargingCompleted" | "TimeWindowUpdated" | "ParcelsBackAtDepot" | "RobotIdle" | "Scheduled" | "EnergySettingsChanged" | "EnergyLevelChanged" | "Manual";
+        PlanningTrigger: "ParcelsArrived" | "RobotArrivedAtStop" | "MissionFinished" | "MissionAborted" | "BatteryLow" | "ChargingCompleted" | "TimeWindowUpdated" | "ParcelsBackAtDepot" | "ParcelReleased" | "RobotIdle" | "Scheduled" | "EnergySettingsChanged" | "EnergyLevelChanged" | "Manual";
         /** PlanningTriggerIn */
         PlanningTriggerIn: {
             /** Reason */
@@ -2444,7 +2713,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "charge" | "say" | "hold" | "release";
+            action: "charge" | "home" | "say" | "hold" | "release";
             /**
              * Accepted At
              * Format: date-time
@@ -5302,6 +5571,8 @@ export interface operations {
                 customer_id?: string | null;
                 robot_id?: string | null;
                 requires_locked?: boolean | null;
+                /** @description true: parcels held at the retry limit (D18) */
+                on_hold?: boolean | null;
                 /** @description Tracking code search */
                 q?: string | null;
                 /** @description 1-based page number */
@@ -5411,6 +5682,180 @@ export interface operations {
             };
             /** @description Not found (also returned for objects that belong to someone else) */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_release_parcel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                parcel_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminParcelDetailOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_close_parcel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                parcel_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ParcelCloseIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminParcelDetailOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5851,6 +6296,91 @@ export interface operations {
             };
         };
     };
+    admin_send_robot_home: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                robot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RobotActionOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
     admin_say_robot: {
         parameters: {
             query?: never;
@@ -6262,6 +6792,180 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MissionOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_resolve_mission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mission_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MissionResolveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissionDetailOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_mission_parcels_back: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mission_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParcelsBackOut"];
                 };
             };
             /** @description Missing, invalid or expired credentials */
@@ -7193,6 +7897,242 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_list_alerts: {
+        parameters: {
+            query?: {
+                /** @description Default: open and acknowledged */
+                state?: components["schemas"]["AlertState"][] | null;
+                code?: components["schemas"]["AlertCode"] | null;
+                robot_id?: string | null;
+                parcel_id?: string | null;
+                /** @description 1-based page number */
+                page?: number;
+                /** @description Items per page */
+                size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_AlertOut_"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_acknowledge_alert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alert_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertOut"];
+                };
+            };
+            /** @description Missing, invalid or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Authenticated, but this role may not use the endpoint */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not found (also returned for objects that belong to someone else) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicts with the current state of the resource */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Client error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Server error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    admin_resolve_alert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alert_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertOut"];
+                };
             };
             /** @description Missing, invalid or expired credentials */
             401: {

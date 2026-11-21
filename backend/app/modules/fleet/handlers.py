@@ -55,6 +55,8 @@ async def hold_robot_after_a_bad_ending(
     mission = await repo.get_mission(session, event.mission_id)
     if mission is None or mission.dispatch_claimed_at is None:
         return
+    if isinstance(event, MissionAborted) and event.reason == "resolved_by_admin":
+        return  # already held by the admin's action (keeps its reason)
     reason = event.reason if isinstance(event, MissionAborted) else "dispatch_failed"
     await service.hold_robot(session, event.robot_id, reason)
 

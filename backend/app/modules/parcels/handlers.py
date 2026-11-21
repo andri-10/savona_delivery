@@ -12,8 +12,9 @@ handler checks a parcel's current state before moving it, so a redelivery change
 
 No parcel stays OUT_FOR_DELIVERY or ASSIGNED once its mission is over, and none becomes
 plannable (AT_DEPOT) while it may still be on a robot. A robot that never comes back leaves its
-parcels FAILED with an admin alert (an admin "back at depot" action comes with P6). The retry
-limit after failed deliveries is enforced by planning (D18, P6).
+parcels FAILED with an admin alert, until an admin confirms they are back
+(`POST /admin/missions/{id}/parcels-back`) or closes them. Back at the depot after
+PARCEL_RETRY_LIMIT attempts, a parcel is held there for an admin (D18, `service.return_to_depot`).
 """
 
 import uuid
@@ -42,6 +43,7 @@ ABORTED_NOTES = {
     "stopped_on_robot": "The delivery was stopped on the robot",
     "robot_error": "The robot had a technical problem",
     "robot_offline": "The robot lost its connection",
+    "resolved_by_admin": "The delivery was closed by the campus staff",
 }
 DEFAULT_ABORT_NOTE = "The delivery could not be completed"
 
@@ -90,7 +92,26 @@ async def parcels_of_aborted_mission(
     session: AsyncSession, event: MissionAborted, ctx: HandlerContext
 ) -> None:
     note = ABORTED_NOTES.get(event.reason, DEFAULT_ABORT_NOTE)
+    if event.reason == "resolved_by_admin":
+        await _resolved_by_admin(session, event.parcel_ids, note, event.parcels_at_depot)
+        return
     await _end_of_mission(session, event.parcel_ids, note, robot_is_back=False)
+
+
+async def _resolved_by_admin(
+    session: AsyncSession, parcel_ids: Sequence[uuid.UUID], note: str, at_depot: bool
+) -> None:
+    """The staff closed a mission the robot never answered about, and said where its parcels
+    are: at the depot → planned again (a started attempt still counts as failed); with the
+    robot → FAILED until it is back (even if the dispatch was never confirmed)."""
+    if at_depot:
+        await _end_of_mission(session, parcel_ids, note, robot_is_back=True)
+        return
+    for parcel in await repo.many(session, parcel_ids):
+        if parcel.state is ParcelState.OUT_FOR_DELIVERY:
+            service.fail(session, parcel, note)
+        elif parcel.state is ParcelState.ASSIGNED:
+            service.fail_unconfirmed(session, parcel, note)
 
 
 @handles(MissionRejected)

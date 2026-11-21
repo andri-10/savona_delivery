@@ -18,6 +18,9 @@ from app.modules.identity.schemas import Role
 from app.modules.notifications import service
 from app.modules.notifications.schemas import (
     AdminStreamEvent,
+    AlertCode,
+    AlertOut,
+    AlertState,
     CustomerStreamEvent,
     NotificationOut,
 )
@@ -45,7 +48,10 @@ admin_stream_router = APIRouter(
     responses=stream_error_responses(401, 403),
 )
 
+alerts_router = role_router(Role.admin, prefix="/admin/alerts", tag="admin")
+
 CustomerDep = Annotated[CurrentUser, Depends(require_role(Role.customer))]
+AdminDep = Annotated[CurrentUser, Depends(require_role(Role.admin))]
 
 
 @inbox_router.get(
@@ -72,6 +78,65 @@ async def mark_notification_read(
     session: SessionDep, user: CustomerDep, notification_id: UUID
 ) -> None:
     await service.mark_read(session, user.id, notification_id)
+
+
+# ---------- admin alerts ----------
+
+ALERTS_ADDED = "Alert dedupe and acknowledge/resolve (P6)"
+
+
+@alerts_router.get(
+    "",
+    response_model=Page[AlertOut],
+    summary="Admin alerts, most recent first (default: not resolved)",
+    description="One alert per code and subject (the parcel, else the robot) until resolved: "
+    "raising it again increases `count` and `last_at`, and reopens it (state `open`, pushed on "
+    "the stream again) if it was acknowledged or concerns another mission.",
+    openapi_extra=reqs("AD-1", "AD-4", added=ALERTS_ADDED),
+)
+async def list_alerts(
+    session: SessionDep,
+    page: PageDep,
+    state: Annotated[
+        list[AlertState] | None, Query(description="Default: open and acknowledged")
+    ] = None,
+    code: AlertCode | None = None,
+    robot_id: UUID | None = None,
+    parcel_id: UUID | None = None,
+) -> Page[AlertOut]:
+    return await service.list_alerts(
+        session,
+        page,
+        states=state or [AlertState.open, AlertState.acknowledged],
+        code=code,
+        robot_id=robot_id,
+        parcel_id=parcel_id,
+    )
+
+
+@alerts_router.post(
+    "/{alert_id}/acknowledge",
+    response_model=AlertOut,
+    responses=error_responses(404, 409),
+    summary="Mark an alert as seen (it stays deduplicated until resolved)",
+    description="Idempotent. 409 `alert_resolved` for a resolved alert.",
+    openapi_extra=reqs("AD-1", added=ALERTS_ADDED),
+)
+async def acknowledge_alert(session: SessionDep, admin: AdminDep, alert_id: UUID) -> AlertOut:
+    return await service.acknowledge_alert(session, alert_id, admin.id)
+
+
+@alerts_router.post(
+    "/{alert_id}/resolve",
+    response_model=AlertOut,
+    responses=error_responses(404),
+    summary="Close an alert: the next occurrence opens a new one",
+    description="Idempotent. Only the alert changes: robots, missions and parcels have their "
+    "own admin actions.",
+    openapi_extra=reqs("AD-1", added=ALERTS_ADDED),
+)
+async def resolve_alert(session: SessionDep, admin: AdminDep, alert_id: UUID) -> AlertOut:
+    return await service.resolve_alert(session, alert_id, admin.id)
 
 
 # ---------- streams ----------
@@ -177,4 +242,4 @@ async def stream_admin(
         yield item  # type: ignore[misc]
 
 
-routers = [inbox_router, customer_stream_router, admin_stream_router]
+routers = [inbox_router, alerts_router, customer_stream_router, admin_stream_router]

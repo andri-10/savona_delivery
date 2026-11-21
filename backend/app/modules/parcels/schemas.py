@@ -14,6 +14,13 @@ class ParcelState(StrEnum):
     OUT_FOR_DELIVERY = "OUT_FOR_DELIVERY"
     DELIVERED = "DELIVERED"
     FAILED = "FAILED"
+    CLOSED = "CLOSED"  # an admin ended it without a robot delivery (see ParcelCloseReason)
+
+
+class ParcelCloseReason(StrEnum):
+    returned_to_sender = "returned_to_sender"
+    collected_at_depot = "collected_at_depot"  # handed over at the depot by the staff
+    lost = "lost"  # e.g. never came back with its robot
 
 
 class DeliveryMethod(StrEnum):
@@ -95,6 +102,11 @@ class AdminParcelOut(BaseModel):
     robot_name: str | None
     mission_id: UUID | None
     attempts: int = Field(description="Delivery attempts so far (retry limit, D18)")
+    on_hold: bool = Field(
+        description="AT_DEPOT but not planned: it reached the retry limit (PARCEL_RETRY_LIMIT) "
+        "and waits for an admin to release it or close it"
+    )
+    closed_reason: ParcelCloseReason | None = Field(description="Set when CLOSED")
     arrived_at: datetime | None
     delivered_at: datetime | None
     updated_at: datetime
@@ -107,3 +119,7 @@ class AdminParcelDetailOut(AdminParcelOut):
     shelf: Shelf | None
     stop_seq: int | None
     timeline: list[TimelineEntryOut]
+
+
+class ParcelCloseIn(BaseModel):
+    reason: ParcelCloseReason

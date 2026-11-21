@@ -183,6 +183,6 @@ class Dispatcher:
                 "Outbox event #%s (%s) given up after %s attempts", row.id, row.type, row.attempts
             )
             if row.type != AdminAlertRaised.__name__:  # never alert about a failed alert
-                notifications_service.raise_alert(
+                await notifications_service.raise_alert(
                     session, AlertCode.event_handler_failed, event_id=row.id
                 )

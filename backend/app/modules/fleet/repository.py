@@ -119,11 +119,15 @@ async def list_robots(session: AsyncSession) -> list[Robot]:
 # ---------- missions ----------
 
 
-async def lock_mission(session: AsyncSession, mission_id: uuid.UUID) -> Mission | None:
+async def lock_mission(
+    session: AsyncSession, mission_id: uuid.UUID, *, skip_locked: bool = False
+) -> Mission | None:
+    """`skip_locked`: None if another transaction holds it (for background sweeps that must
+    not wait behind dispatch or telemetry)."""
     return await session.scalar(
         select(Mission)
         .where(Mission.id == mission_id)
-        .with_for_update()
+        .with_for_update(skip_locked=skip_locked)
         .execution_options(populate_existing=True)
     )
 
@@ -226,6 +230,56 @@ async def parcels_last_aborted_on(
             latest.c.state == "ABORTED",
             latest.c.finished_at >= since,
         )
+    )
+    return list(rows)
+
+
+async def active_mission_progress(
+    session: AsyncSession, mission_id: uuid.UUID | None = None
+) -> list[tuple[uuid.UUID, datetime, datetime | None]]:
+    """(mission id, last progress, stuck_alerted_at) of every mission sent to a robot. Progress =
+    the latest of claimed, started, a stop reached or left."""
+    progress = func.coalesce(
+        func.greatest(  # ignores NULLs; a sent mission always has dispatch_claimed_at
+            Mission.dispatch_claimed_at,
+            Mission.started_at,
+            func.max(MissionStop.arrived_at),
+            func.max(MissionStop.left_at),
+        ),
+        Mission.created_at,
+    )
+    rows = await session.execute(
+        select(Mission.id, progress, Mission.stuck_alerted_at)
+        .outerjoin(MissionStop, MissionStop.mission_id == Mission.id)
+        .where(
+            Mission.state.in_(ACTIVE_MISSION_STATES),
+            *([Mission.id == mission_id] if mission_id is not None else []),
+        )
+        .group_by(Mission.id)
+    )
+    return [(mid, at, alerted) for mid, at, alerted in rows]
+
+
+async def parcels_whose_latest_mission_is(
+    session: AsyncSession, mission_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """The mission's parcels that were not put on a later mission since."""
+    mine = (
+        select(MissionStopParcel.parcel_id)
+        .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+        .where(MissionStop.mission_id == mission_id)
+    )
+    latest = (
+        select(MissionStopParcel.parcel_id, Mission.id.label("mission_id"))
+        .join(MissionStop, MissionStop.id == MissionStopParcel.stop_id)
+        .join(Mission, Mission.id == MissionStop.mission_id)
+        .where(MissionStopParcel.parcel_id.in_(mine))
+        .order_by(MissionStopParcel.parcel_id, Mission.created_at.desc(), Mission.id.desc())
+        .ext(distinct_on(MissionStopParcel.parcel_id))
+        .subquery()
+    )
+    rows = await session.scalars(
+        select(latest.c.parcel_id).where(latest.c.mission_id == mission_id)
     )
     return list(rows)
 

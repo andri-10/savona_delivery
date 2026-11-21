@@ -5,6 +5,8 @@ subscribe-only `RosbridgeHub`: taps, charging flag, speed). Never `execute_missi
 `stop_mission` or `say`, and never a resend of an unanswered dispatch: a DISPATCHING mission is
 resolved from what the robot reports (running it → DISPATCHED/IN_PROGRESS; idle past
 TELEMETRY_DISPATCH_RESOLVE_SECONDS → ABORTED, parcels back to the depot, admin alert).
+The watchdog (`watch_stuck_missions`) only raises an admin alert for a sent mission with no
+progress for TELEMETRY_MISSION_STUCK_SECONDS; it never commands the robot.
 
 Per reading, one transaction locks the robot's active mission, then the robot (the order
 `dispatch.py` uses), runs `interpret()` and applies its facts: robot fields and state, mission
@@ -40,6 +42,7 @@ from app.modules.fleet.events import (
     MissionConfirmed,
     MissionDispatched,
     MissionFinished,
+    MissionStuck,
     ParcelsBackAtDepot,
     RobotArrivedAtStop,
     RobotError,
@@ -67,7 +70,7 @@ from app.modules.fleet.interpret import (
     interpret,
 )
 from app.modules.fleet.models import Mission, MissionStop, Robot, RobotSample
-from app.modules.fleet.schemas import AbortReason, MissionState, RobotState
+from app.modules.fleet.schemas import AbortReason, MissionState, MissionType, RobotState
 from app.modules.parcels import service as parcels_service
 
 logger = logging.getLogger("app.fleet.telemetry")
@@ -120,6 +123,7 @@ class Telemetry:
     sample_s: float = 10
     position_event_s: float = 1
     planned_timeout_s: float = 600
+    stuck_s: float = 900
     ros: RosbridgeHub | None = None  # rosbridge evidence (lan/fake robots), else polling only
     _memory: dict[uuid.UUID, _Memory] = field(default_factory=dict)
 
@@ -131,6 +135,10 @@ class Telemetry:
 
     async def poll_all(self) -> None:
         await self.release_stale_planned()
+        try:
+            await self.watch_stuck_missions()
+        except Exception as exc:  # an alert feature never stops the readings
+            logger.error("Mission watchdog failed: %s", type(exc).__name__)
         async with self.sessions() as session:
             robot_ids = [r.id for r in await repo.list_robots(session)]
         results = await asyncio.gather(
@@ -191,6 +199,40 @@ class Telemetry:
                 released += 1
         return released
 
+    async def watch_stuck_missions(self) -> int:
+        """Alert once per stuck period: a sent mission whose last progress (claim, start, a stop
+        reached or left) is older than `stuck_s`, not alerted since that progress. Records the
+        alert time on the mission; never contacts the robot."""
+        now = clock.now()
+        limit = timedelta(seconds=self.stuck_s)
+        async with self.sessions() as session:
+            due = [
+                (mission_id, progress)
+                for mission_id, progress, alerted in await repo.active_mission_progress(session)
+                if now - progress >= limit and (alerted is None or alerted < progress)
+            ]
+        alerted = 0
+        for mission_id, _ in due:
+            async with self.sessions() as session, session.begin():
+                # Never wait behind dispatch or a reading: a busy mission is looked at next poll.
+                mission = await repo.lock_mission(session, mission_id, skip_locked=True)
+                if mission is None:
+                    continue
+                fresh = await repo.active_mission_progress(session, mission_id)
+                if not fresh:
+                    continue  # ended meanwhile
+                (_, progress, last_alert) = fresh[0]
+                if now - progress < limit or (last_alert is not None and last_alert >= progress):
+                    continue  # progress meanwhile, or already told
+                mission.stuck_alerted_at = now
+                outbox.add(
+                    session,
+                    MissionStuck(robot_id=mission.robot_id, mission_id=mission.id, since=progress),
+                )
+                logger.warning("Mission %s: no progress for %.0f s", mission.id, self.stuck_s)
+                alerted += 1
+        return alerted
+
     async def apply(
         self,
         robot_id: uuid.UUID,
@@ -206,6 +248,12 @@ class Telemetry:
         async with self.sessions() as session, session.begin():
             mission_id = await repo.active_mission_id(session, robot_id)
             mission = await repo.lock_mission(session, mission_id) if mission_id else None
+            if mission is not None and mission.state not in (
+                MissionState.DISPATCHING,
+                MissionState.DISPATCHED,
+                MissionState.IN_PROGRESS,
+            ):
+                mission = None  # ended meanwhile (e.g. resolved by an admin)
             robot = await repo.lock_robot(session, robot_id)
             if robot is None:
                 return None
@@ -347,7 +395,11 @@ class Telemetry:
                     service.set_mission_state(mission, MissionState.COMPLETED)
                     mission.finished_at = at
                     for stop in stops:
-                        if stop.is_return:
+                        # The end of the route: the return point, or the destination of a
+                        # parking mission (charger, or the depot for a trip home).
+                        if stop.is_return or (
+                            mission.type is MissionType.parking and stop is stops[-1]
+                        ):
                             stop.arrived_at = stop.arrived_at or at
                     outbox.add(
                         session,

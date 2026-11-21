@@ -274,7 +274,8 @@ async def test_charge_plans_one_parking_mission_that_dispatch_sends_through_go_c
         (RobotState.IDLE, True, "robot_on_hold"),
     ],
 )
-async def test_charge_refuses_robots_that_cannot_go(
+@pytest.mark.parametrize("action", ["charge", "home"])
+async def test_charge_and_home_refuse_robots_that_cannot_go(
     client: AsyncClient,
     db_session: AsyncSession,
     admin: dict[str, str],
@@ -282,12 +283,14 @@ async def test_charge_refuses_robots_that_cannot_go(
     state: RobotState,
     on_hold: bool,
     code: str,
+    action: str,
 ) -> None:
     robot = await make_robot(db_session, state=state)
     robot.on_hold = on_hold
+    robot.x, robot.y = 50.0, 50.0  # away from its depot
     await db_session.commit()
 
-    res = await client.post(f"{ROBOTS}/{robot.id}/charge", headers=admin)
+    res = await client.post(f"{ROBOTS}/{robot.id}/{action}", headers=admin)
 
     assert res.status_code == 409 and res.json()["code"] == code
     assert gateway.sent == []
@@ -306,18 +309,79 @@ async def test_charge_on_real_robots_waits_for_b3(
     lan = get_settings().model_copy(update={"robot_mode": "lan"})
     monkeypatch.setattr(actions, "get_settings", lambda: lan)
     robot = await make_robot(db_session)
+    robot.x, robot.y = 50.0, 50.0
+    await db_session.commit()
+    robot_id = robot.id
 
-    res = await client.post(f"{ROBOTS}/{robot.id}/charge", headers=admin)
-
-    assert res.status_code == 409 and res.json()["code"] == "not_supported"
+    for action in ("charge", "home"):
+        res = await client.post(f"{ROBOTS}/{robot_id}/{action}", headers=admin)
+        assert res.status_code == 409 and res.json()["code"] == "not_supported"
     assert (await db_session.scalars(select(Mission))).all() == []
 
 
-async def test_charge_unknown_robot_is_404(
-    client: AsyncClient, admin: dict[str, str], gateway: StopRecorder
+@pytest.mark.parametrize("action", ["charge", "home"])
+async def test_charge_and_home_of_an_unknown_robot_is_404(
+    client: AsyncClient, admin: dict[str, str], gateway: StopRecorder, action: str
 ) -> None:
-    res = await client.post(f"{ROBOTS}/{uuid.uuid4()}/charge", headers=admin)
+    res = await client.post(f"{ROBOTS}/{uuid.uuid4()}/{action}", headers=admin)
     assert res.status_code == 404
+
+
+async def test_send_home_plans_one_parking_mission_that_dispatch_sends_once(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    admin: dict[str, str],
+    gateway: StopRecorder,
+    dispatcher: Dispatcher,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.fleet import handlers as fleet_handlers
+    from app.modules.fleet.models import RobotDestination
+
+    monkeypatch.setattr(fleet_handlers, "gateway_provider", lambda: gateway)
+    robot = await make_robot(db_session)
+    robot.x, robot.y = 50.0, 50.0  # left on campus (e.g. after a stop)
+    await db_session.commit()
+    robot_id, robot_name = robot.id, robot.name
+    home = await db_session.get(RobotDestination, robot.return_destination_id)
+    assert home is not None
+    home_name = home.name
+
+    res = await client.post(f"{ROBOTS}/{robot_id}/home", headers=admin)
+    again = await client.post(f"{ROBOTS}/{robot_id}/home", headers=admin)
+
+    assert res.status_code == 202 and res.json()["action"] == "home"
+    assert again.status_code == 409 and again.json()["code"] == "robot_busy"
+    assert gateway.sent == []  # the API never calls the robot itself
+    await drain(dispatcher)
+    # Validated and sent once, as a parking mission to the return point (not go_charge).
+    assert gateway.sent == [(robot_name, [home_name], "parking", None)]
+    assert gateway.charged == []
+    db_session.expire_all()
+    missions = (await db_session.scalars(select(Mission).where(Mission.robot_id == robot_id))).all()
+    assert [(m.type.value, m.state) for m in missions] == [("parking", MissionState.DISPATCHED)]
+    from app.modules.fleet.models import Robot
+
+    state = await db_session.scalar(select(Robot.state).where(Robot.id == robot_id))
+    assert state is RobotState.RETURNING
+
+
+async def test_send_home_refuses_a_robot_already_home_or_without_one(
+    client: AsyncClient, db_session: AsyncSession, admin: dict[str, str], gateway: StopRecorder
+) -> None:
+    at_home = await make_robot(db_session)
+    at_home.x, at_home.y = 1.2, 2.0  # tests.factories puts destinations at (1, 2)
+    homeless = await make_robot(db_session)
+    homeless.return_destination_id = None
+    homeless.x, homeless.y = 50.0, 50.0
+    await db_session.commit()
+    at_home_id, homeless_id = at_home.id, homeless.id
+
+    res = await client.post(f"{ROBOTS}/{at_home_id}/home", headers=admin)
+    assert res.status_code == 409 and res.json()["code"] == "robot_at_home"
+    res = await client.post(f"{ROBOTS}/{homeless_id}/home", headers=admin)
+    assert res.status_code == 409 and res.json()["code"] == "no_return_destination"
+    assert (await db_session.scalars(select(Mission))).all() == []
 
 
 # ---------- missions ----------
@@ -450,3 +514,21 @@ async def test_admins_confirm_a_planned_mission_is_loaded(
     await db_session.commit()
     late = await client.post(f"{MISSIONS}/{mission_id}/loaded", headers=admin)
     assert late.status_code == 409 and late.json()["code"] == "mission_not_planned"
+
+
+async def test_releasing_a_robot_asks_planning_to_run(
+    client: AsyncClient, db_session: AsyncSession, admin: dict[str, str], dispatcher: Dispatcher
+) -> None:
+    """A robot released after a recovery should not wait for the periodic rescan."""
+    from app.modules.planning.models import PlanningTriggerRow
+
+    robot_id = (await make_robot(db_session)).id
+    await client.post(f"{ROBOTS}/{robot_id}/hold", headers=admin, json={"reason": "check"})
+    await drain(dispatcher)
+    assert list(await db_session.scalars(select(PlanningTriggerRow.kind))) == []
+
+    await client.post(f"{ROBOTS}/{robot_id}/release", headers=admin)
+    await drain(dispatcher)
+
+    db_session.expire_all()
+    assert list(await db_session.scalars(select(PlanningTriggerRow.kind))) == ["RobotIdle"]

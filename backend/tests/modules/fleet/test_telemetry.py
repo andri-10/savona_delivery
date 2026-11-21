@@ -18,6 +18,7 @@ from app.modules.fleet.models import Mission, MissionStop, Robot, RobotSample
 from app.modules.fleet.schemas import (
     AbortReason,
     MissionState,
+    MissionType,
     RobotState,
     StopOutcome,
 )
@@ -579,3 +580,116 @@ async def test_each_poll_asks_rosbridge_and_uses_its_charging_flag(
 
     assert hub.asked == ["tr3-ros"]
     assert result is not None and result.robot_state is RobotState.CHARGING
+
+
+# ---------- watchdog (P6): alert only, never a robot command ----------
+
+
+async def _stuck_alerts(session: AsyncSession) -> list[Any]:
+    from app.modules.notifications.models import Alert
+    from app.modules.notifications.schemas import AlertCode
+
+    session.expire_all()
+    return list(await session.scalars(select(Alert).where(Alert.code == AlertCode.mission_stuck)))
+
+
+async def test_a_mission_without_progress_raises_one_alert_per_stuck_period(
+    run: Run, dispatcher: Dispatcher, db_session: AsyncSession
+) -> None:
+    gateway = run.telemetry.gateway
+    assert isinstance(gateway, FakeGateway)
+    reads_before = gateway.status_reads
+    run.telemetry.stuck_s = 900
+
+    run.clock.advance(timedelta(seconds=899))
+    assert await run.telemetry.watch_stuck_missions() == 0
+    run.clock.advance(timedelta(seconds=1))
+    assert await run.telemetry.watch_stuck_missions() == 1
+    assert await run.telemetry.watch_stuck_missions() == 0  # already told, no progress since
+    await drain(dispatcher)
+
+    (alert,) = await _stuck_alerts(db_session)
+    assert (alert.mission_id, alert.robot_id, alert.count) == (
+        run.mission_id,
+        run.robot_id,
+        1,
+    )
+    (event,) = await outbox_rows(db_session, "MissionStuck")
+    assert event.payload["mission_id"] == str(run.mission_id)
+
+    # Progress (the robot reaches its stop), then stuck again: a new period is alerted.
+    await run.read(after_s=1, wait_remaining_time=60.0)
+    assert (await run.stop(1)).arrived_at is not None
+    run.clock.advance(timedelta(seconds=600))
+    assert await run.telemetry.watch_stuck_missions() == 0
+    run.clock.advance(timedelta(seconds=300))
+    assert await run.telemetry.watch_stuck_missions() == 1
+    await drain(dispatcher)
+    (alert,) = await _stuck_alerts(db_session)
+    assert alert.count == 2  # same unresolved alert for the robot
+
+    # Only readings went to the robot (the watchdog itself never calls it).
+    assert gateway.status_reads == reads_before
+    assert gateway.sent == []
+    assert (await run.mission()).state is MissionState.IN_PROGRESS  # nothing changed
+
+
+async def test_finished_missions_are_not_watched(
+    run: Run, dispatcher: Dispatcher, db_session: AsyncSession
+) -> None:
+    await run.read(wait_remaining_time=60.0)
+    await run.read(wait_remaining_time=1.5)
+    await run.read(current_destination_index=1)
+    await run.read(current_destination_index=1, occupied=False)
+    assert (await run.mission()).state is MissionState.COMPLETED
+
+    run.clock.advance(timedelta(hours=2))
+
+    assert await run.telemetry.watch_stuck_missions() == 0
+
+
+async def test_a_parking_trip_records_its_arrival_and_has_no_stop_outcome(
+    db_session: AsyncSession,
+    worker_sessions: SessionFactory,
+    telemetry: Telemetry,
+    clock: FixedClock,
+) -> None:
+    """P5B note: the destination of a parking mission is not a delivery stop (nothing is
+    handed over), so it gets an arrival time and no PENDING outcome."""
+    from app.modules.fleet import service as fleet_service
+    from app.modules.fleet import views
+    from app.modules.fleet.models import RobotDestination
+    from tests.factories import make_robot
+
+    robot = await make_robot(db_session)
+    robot_id = robot.id
+    home = await db_session.get(RobotDestination, robot.return_destination_id)
+    assert home is not None
+    home_point = {"x": home.x, "y": home.y, "yaw": 0.0, "name": home.name}
+    mission = await fleet_service.plan_mission(
+        db_session,
+        robot,
+        MissionType.parking,
+        [fleet_service.PlannedStop(home.id, None, [])],
+    )
+    await db_session.commit()
+    mission_id = mission.id
+    assert (await dispatch_mission(worker_sessions, FakeGateway(), mission_id, LIMITS)).outcome == (
+        "dispatched"
+    )
+
+    def reading(**changes: Any) -> RobotStatus:
+        base = status(last_mission_type="parking", x=40.0, y=40.0).model_dump()
+        base["current_mission_destinations"] = [home_point]
+        return RobotStatus.model_validate(base | changes)
+
+    clock.advance(timedelta(seconds=2))
+    await telemetry.apply(robot_id, reading(occupied=True), clock.now())  # driving home
+    clock.advance(timedelta(seconds=30))
+    await telemetry.apply(robot_id, reading(occupied=False, x=home.x, y=home.y), clock.now())
+
+    detail = await views.mission_detail(db_session, mission_id)
+    assert detail.state is MissionState.COMPLETED
+    (stop,) = detail.stops
+    assert stop.arrived_at == clock.now()
+    assert stop.outcome is None
