@@ -10,6 +10,7 @@ class ParcelStateChanged:
     from_state: str | None
     to_state: str
     at: datetime
+    attempts: int | None = None  # delivery attempts at that moment (None before P6)
 
     def aggregate_key(self) -> str:
         return f"parcel:{self.parcel_id}"
@@ -33,6 +34,20 @@ class ParcelRemoved:
     customer_id: uuid.UUID | None
     tracking_code: str | None = None  # None only in events written before P2B
     courier_company: str | None = None
+
+    def aggregate_key(self) -> str:
+        return f"parcel:{self.parcel_id}"
+
+
+@dataclass(frozen=True)
+class ParcelHoldChanged:
+    """D18: held at the depot after the retry limit (`on_hold`), or released by an admin for
+    another attempt."""
+
+    parcel_id: uuid.UUID
+    customer_id: uuid.UUID | None
+    on_hold: bool
+    attempts: int
 
     def aggregate_key(self) -> str:
         return f"parcel:{self.parcel_id}"

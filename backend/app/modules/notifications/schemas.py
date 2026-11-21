@@ -17,6 +17,8 @@ class NotificationType(StrEnum):
     robot_at_stop = "robot_at_stop"
     parcel_delivered = "parcel_delivered"
     parcel_failed = "parcel_failed"
+    parcel_held = "parcel_held"  # D18: retry limit reached, waits at the depot for the staff
+    parcel_closed = "parcel_closed"  # returned to sender, collected at the depot, or lost
 
 
 class NotificationPayload(BaseModel):

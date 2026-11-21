@@ -18,6 +18,7 @@ from app.modules.fleet.events import (
     RobotStateChanged,
 )
 from app.modules.logistics.events import ParcelsArrived
+from app.modules.parcels.events import ParcelHoldChanged
 from app.modules.planning import service
 from app.modules.planning.schemas import PlanningTrigger
 
@@ -45,3 +46,11 @@ async def plan_when_a_robot_becomes_idle(
 ) -> None:
     if event.to_state == "IDLE":
         await service.add_trigger(session, PlanningTrigger.RobotIdle)
+
+
+@handles(ParcelHoldChanged)
+async def plan_when_a_parcel_is_released(
+    session: AsyncSession, event: ParcelHoldChanged, ctx: HandlerContext
+) -> None:
+    if not event.on_hold:
+        await service.add_trigger(session, PlanningTrigger.ParcelReleased)

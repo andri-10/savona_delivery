@@ -1,3 +1,4 @@
+import logging
 from typing import Annotated
 from uuid import UUID
 
@@ -17,12 +18,17 @@ from app.modules.parcels.schemas import (
     AdminParcelOut,
     CustomerParcelDetailOut,
     CustomerParcelOut,
+    ParcelCloseIn,
     ParcelState,
 )
+
+logger = logging.getLogger("app.parcels")
 
 customer_router = role_router(Role.customer, prefix="/customer/parcels", tag="customer")
 admin_router = role_router(Role.admin, prefix="/admin/parcels", tag="admin")
 CustomerUser = Annotated[CurrentUser, Depends(require_role(Role.customer))]
+AdminUser = Annotated[CurrentUser, Depends(require_role(Role.admin))]
+D18_ADDED = "Retry limit actions (D18, P6)"
 
 
 @customer_router.get(
@@ -89,6 +95,9 @@ async def list_parcels_admin(
     customer_id: UUID | None = None,
     robot_id: UUID | None = None,
     requires_locked: bool | None = None,
+    on_hold: Annotated[
+        bool | None, Query(description="true: parcels held at the retry limit (D18)")
+    ] = None,
     q: Annotated[str | None, Query(max_length=64, description="Tracking code search")] = None,
 ) -> Page[AdminParcelOut]:
     return await service.list_for_admin(
@@ -98,6 +107,7 @@ async def list_parcels_admin(
         customer_id=customer_id,
         robot_id=robot_id,
         requires_locked=requires_locked,
+        on_hold=on_hold,
         q=q,
     )
 
@@ -111,6 +121,42 @@ async def list_parcels_admin(
     openapi_extra=reqs("AD-1"),
 )
 async def get_parcel_admin(parcel_id: UUID, session: SessionDep) -> AdminParcelDetailOut:
+    return await service.get_for_admin(session, parcel_id)
+
+
+@admin_router.post(
+    "/{parcel_id}/release",
+    response_model=AdminParcelDetailOut,
+    responses=error_responses(404, 409),
+    summary="Release a parcel held at the retry limit for one more delivery attempt",
+    description="D18: a parcel back at the depot after `PARCEL_RETRY_LIMIT` attempts is held "
+    "(`on_hold`). Releasing it lets planning take it again; if that attempt fails too, it is "
+    "held again. 409 `parcel_not_on_hold` otherwise. Adds a timeline entry.",
+    openapi_extra=reqs("AD-1", added=D18_ADDED),
+)
+async def release_parcel(
+    parcel_id: UUID, admin: AdminUser, session: SessionDep
+) -> AdminParcelDetailOut:
+    await service.release_hold(session, parcel_id)
+    logger.info("Admin %s released parcel %s for another attempt", admin.id, parcel_id)
+    return await service.get_for_admin(session, parcel_id)
+
+
+@admin_router.post(
+    "/{parcel_id}/close",
+    response_model=AdminParcelDetailOut,
+    responses=error_responses(404, 409),
+    summary="Close a parcel without a robot delivery (returned to sender, collected, lost)",
+    description="For a parcel AT_DEPOT (held or not) or FAILED (e.g. never came back with its "
+    "robot) → CLOSED with the reason; the customer is told. 409 `parcel_not_closable` while "
+    "it is announced, planned or on a robot, or already finished. Never moves a robot.",
+    openapi_extra=reqs("AD-1", added=D18_ADDED),
+)
+async def close_parcel(
+    parcel_id: UUID, body: ParcelCloseIn, admin: AdminUser, session: SessionDep
+) -> AdminParcelDetailOut:
+    await service.close(session, parcel_id, body.reason)
+    logger.info("Admin %s closed parcel %s (%s)", admin.id, parcel_id, body.reason.value)
     return await service.get_for_admin(session, parcel_id)
 
 

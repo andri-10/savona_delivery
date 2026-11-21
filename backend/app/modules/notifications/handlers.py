@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.notify.base import EmailMessage
 from app.core.clock import clock
+from app.core.config import get_settings
 from app.core.events import HandlerContext, handles
 from app.modules.customers import service as customers_service
 from app.modules.fleet import assignments
@@ -30,8 +31,13 @@ from app.modules.notifications import service
 from app.modules.notifications.events import NotificationCreated
 from app.modules.notifications.schemas import AlertCode, NotificationPayload, NotificationType
 from app.modules.parcels import service as parcels_service
-from app.modules.parcels.events import ParcelLinkedToCustomer, ParcelRemoved, ParcelStateChanged
-from app.modules.parcels.schemas import ParcelState
+from app.modules.parcels.events import (
+    ParcelHoldChanged,
+    ParcelLinkedToCustomer,
+    ParcelRemoved,
+    ParcelStateChanged,
+)
+from app.modules.parcels.schemas import ParcelCloseReason, ParcelState
 
 # Where the owner fetches a TR4 door code (the only place it is shown).
 ACCESS_CODE_URL = "/api/v1/customer/parcels/{parcel_id}/access-code"
@@ -78,16 +84,25 @@ async def notify_parcel_state(
         user_id = await customers_service.user_id_for_customer(session, event.customer_id)
         if user_id is None:
             return
+        attempts = event.attempts if event.attempts is not None else parcel.attempts
+        last = attempts >= get_settings().parcel_retry_limit
+        next_step = (
+            "The campus staff will decide what happens next; we will tell you."
+            if last
+            else "It will be delivered again."
+        )
         await service.create(
             session,
             user_id=user_id,
             type_=NotificationType.parcel_failed,
             title="Delivery attempt failed",
             body=f"The robot could not hand over parcel {parcel.tracking_code}. It goes back to "
-            "the campus depot and will be delivered again.",
+            f"the campus depot. {next_step}",
             dedupe_key=f"parcel_failed:{ctx.event_id}",  # one per failed attempt
             payload=NotificationPayload(parcel_id=parcel.id),
         )
+    elif event.to_state == ParcelState.CLOSED:
+        await _notify_closed(session, parcel)
     elif event.to_state == ParcelState.OUT_FOR_DELIVERY:
         await _notify_on_its_way(session, parcel, ctx.event_id)
     elif event.to_state == ParcelState.DELIVERED:
@@ -106,6 +121,82 @@ async def notify_parcel_state(
     # The TR4 access code itself never goes into a notification, email, outbox payload or
     # stream message: they are stored, replayed and mailed. The text only says the code can be
     # viewed in the app; the payload carries the endpoint (GET .../access-code).
+
+
+CLOSED_TEXT = {
+    ParcelCloseReason.returned_to_sender: (
+        "Parcel returned to the sender",
+        "Parcel {code} could not be delivered on campus and goes back to {company}.",
+    ),
+    ParcelCloseReason.collected_at_depot: (
+        "Parcel collected at the depot",
+        "Parcel {code} was handed over at the campus depot.",
+    ),
+    ParcelCloseReason.lost: (
+        "Parcel delivery closed",
+        "Parcel {code} could not be delivered. The campus staff will contact you.",
+    ),
+}
+
+
+async def _notify_closed(session: AsyncSession, parcel: parcels_service.ParcelBrief) -> None:
+    if parcel.customer_id is None or parcel.closed_reason is None:
+        return
+    user_id = await customers_service.user_id_for_customer(session, parcel.customer_id)
+    if user_id is None:
+        return
+    title, body = CLOSED_TEXT[parcel.closed_reason]
+    await service.create(
+        session,
+        user_id=user_id,
+        type_=NotificationType.parcel_closed,
+        title=title,
+        body=body.format(code=parcel.tracking_code, company=parcel.courier_company),
+        dedupe_key=f"parcel_closed:{parcel.id}",  # CLOSED is final
+        payload=NotificationPayload(parcel_id=parcel.id),
+    )
+
+
+@handles(ParcelStateChanged)
+async def resolve_alerts_of_closed_parcels(
+    session: AsyncSession, event: ParcelStateChanged, ctx: HandlerContext
+) -> None:
+    """A closed parcel needs nothing more: its open alerts (retry limit, unmatched) are done."""
+    if event.to_state == ParcelState.CLOSED:
+        await service.resolve_for_parcel(session, event.parcel_id)
+
+
+@handles(ParcelHoldChanged)
+async def parcel_held_at_the_retry_limit(
+    session: AsyncSession, event: ParcelHoldChanged, ctx: HandlerContext
+) -> None:
+    """D18: held → admin alert and customer notification; released → the alert is done."""
+    parcel = await parcels_service.brief(session, event.parcel_id)
+    if parcel is None:
+        return
+    if not event.on_hold:
+        await service.resolve_for_parcel(session, parcel.id, [AlertCode.retry_limit_reached])
+        return
+    if not parcel.on_hold:
+        return  # released or closed meanwhile
+    await service.raise_alert(session, AlertCode.retry_limit_reached, parcel_id=parcel.id)
+    if parcel.customer_id is None:
+        return
+    user_id = await customers_service.user_id_for_customer(session, parcel.customer_id)
+    if user_id is None:
+        return
+    tries = "time" if event.attempts == 1 else "times"
+    await service.create(
+        session,
+        user_id=user_id,
+        type_=NotificationType.parcel_held,
+        title="Delivery paused",
+        body=f"We tried to deliver parcel {parcel.tracking_code} {event.attempts} {tries} "
+        "without success. It stays at the campus depot; the campus staff will arrange another "
+        "attempt or contact you.",
+        dedupe_key=f"parcel_held:{ctx.event_id}",  # once per hold
+        payload=NotificationPayload(parcel_id=parcel.id),
+    )
 
 
 async def _notify_on_its_way(

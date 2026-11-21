@@ -243,3 +243,17 @@ async def resolve_alert(
         a.resolved_at, a.resolved_by = now, admin_id
         outbox.add(session, AlertUpdated(alert_id=a.id))
     return alert_out(a)
+
+
+async def resolve_for_parcel(
+    session: AsyncSession, parcel_id: uuid.UUID, codes: Sequence[AlertCode] | None = None
+) -> int:
+    """The parcel's situation was dealt with (released, closed): its unresolved alerts (of
+    `codes`, default all) are resolved by the system."""
+    resolved = 0
+    for a in await repo.unresolved_for_parcel(session, parcel_id, codes):
+        a.state = AlertState.resolved
+        a.resolved_at = clock.now()
+        outbox.add(session, AlertUpdated(alert_id=a.id))
+        resolved += 1
+    return resolved

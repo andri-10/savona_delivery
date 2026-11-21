@@ -366,7 +366,7 @@ async def _snapshot(
                 ),
             ],
         )
-        parcels = await parcels_service.plannable(session, settings.parcel_retry_limit)
+        parcels = await parcels_service.plannable(session)
         homes = await customers_service.buildings_of_customers(
             session, sorted({p.customer_id for p in parcels})
         )
@@ -958,7 +958,7 @@ async def recover_interrupted(sessions: SessionFactory) -> int:
 
 
 async def parcels_waiting(session: AsyncSession, settings: Settings) -> bool:
-    return bool(await parcels_service.plannable(session, settings.parcel_retry_limit))
+    return bool(await parcels_service.plannable(session))
 
 
 async def next_energy_change(session: AsyncSession) -> datetime:

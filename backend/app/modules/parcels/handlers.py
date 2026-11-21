@@ -12,8 +12,9 @@ handler checks a parcel's current state before moving it, so a redelivery change
 
 No parcel stays OUT_FOR_DELIVERY or ASSIGNED once its mission is over, and none becomes
 plannable (AT_DEPOT) while it may still be on a robot. A robot that never comes back leaves its
-parcels FAILED with an admin alert (an admin "back at depot" action comes with P6). The retry
-limit after failed deliveries is enforced by planning (D18, P6).
+parcels FAILED with an admin alert, until an admin confirms they are back
+(`POST /admin/missions/{id}/parcels-back`) or closes them. Back at the depot after
+PARCEL_RETRY_LIMIT attempts, a parcel is held there for an admin (D18, `service.return_to_depot`).
 """
 
 import uuid

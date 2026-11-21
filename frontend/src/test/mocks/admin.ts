@@ -54,12 +54,14 @@ export const adminHandlers = [
     const customerId = query.get("customer_id");
     const robotId = query.get("robot_id");
     const locked = query.get("requires_locked");
+    const onHold = query.get("on_hold");
     const q = query.get("q")?.toLowerCase();
     const rows = parcels
       .filter((p) => states.length === 0 || states.includes(p.state))
       .filter((p) => !customerId || p.customer_id === customerId)
       .filter((p) => !robotId || p.robot_id === robotId)
       .filter((p) => locked === null || (p.delivery_method === "locked") === (locked === "true"))
+      .filter((p) => onHold === null || p.on_hold === (onHold === "true"))
       .filter((p) => !q || p.tracking_code.toLowerCase().includes(q))
       .map(toAdminParcel);
     return response(200).json(paginate(rows, request.url));
@@ -67,6 +69,31 @@ export const adminHandlers = [
   http.get("/api/v1/admin/parcels/{parcel_id}", ({ params, response }) => {
     const p = parcels.find((x) => x.id === params.parcel_id);
     return p ? response(200).json(toAdminParcelDetail(p)) : response(404).json(notFound("Parcel"));
+  }),
+  // D18: parcels held at the retry limit wait for an admin (release or close)
+  http.post("/api/v1/admin/parcels/{parcel_id}/release", ({ params, response }) => {
+    const p = parcels.find((x) => x.id === params.parcel_id);
+    if (!p) return response(404).json(notFound("Parcel"));
+    if (p.state !== "AT_DEPOT" || !p.on_hold) {
+      return response(409).json({ code: "parcel_not_on_hold", message: "Only a parcel held at the depot can be released", details: null });
+    }
+    p.on_hold = false;
+    p.timeline.push({ state: "AT_DEPOT", at: at(0), note: "Released by the campus staff for another delivery attempt" });
+    return response(200).json(toAdminParcelDetail(p));
+  }),
+  http.post("/api/v1/admin/parcels/{parcel_id}/close", async ({ params, request, response }) => {
+    const p = parcels.find((x) => x.id === params.parcel_id);
+    if (!p) return response(404).json(notFound("Parcel"));
+    const { reason } = await request.json();
+    if (p.state !== "AT_DEPOT" && p.state !== "FAILED") {
+      return response(409).json({ code: "parcel_not_closable", message: "Only a parcel at the depot or a failed one can be closed", details: { state: p.state } });
+    }
+    const notes = { returned_to_sender: "Returned to the sender", collected_at_depot: "Collected at the campus depot", lost: "Closed by the campus staff: it could not be delivered" };
+    p.state = "CLOSED";
+    p.closed_reason = reason;
+    p.on_hold = false;
+    p.timeline.push({ state: "CLOSED", at: at(0), note: notes[reason] });
+    return response(200).json(toAdminParcelDetail(p));
   }),
 
   // ---- customers & buildings (AD-2)

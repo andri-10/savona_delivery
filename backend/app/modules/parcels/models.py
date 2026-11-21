@@ -5,7 +5,7 @@ from sqlalchemy import BigInteger, ForeignKey, Identity, Index, String, UniqueCo
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, TimestampMixin, UUIDPrimaryKeyMixin, str_enum
-from app.modules.parcels.schemas import ParcelState
+from app.modules.parcels.schemas import ParcelCloseReason, ParcelState
 
 
 class Parcel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -32,6 +32,13 @@ class Parcel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     weight_kg: Mapped[float]
     state: Mapped[ParcelState] = mapped_column(str_enum(ParcelState, "parcel_state"), index=True)
     attempts: Mapped[int] = mapped_column(default=0)  # delivery attempts (D18 retry limit)
+    # D18: back at the depot after PARCEL_RETRY_LIMIT attempts; not planned until an admin
+    # releases it (one more attempt) or closes it.
+    on_hold: Mapped[bool] = mapped_column(default=False, server_default="false")
+    held_at: Mapped[datetime | None]
+    closed_reason: Mapped[ParcelCloseReason | None] = mapped_column(
+        str_enum(ParcelCloseReason, "parcel_close_reason", 30)
+    )
     arrived_at: Mapped[datetime | None]  # at the depot
     delivered_at: Mapped[datetime | None]
 

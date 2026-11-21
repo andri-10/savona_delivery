@@ -1,8 +1,14 @@
 """Parcel state machine (outline §3) and the customer/admin parcel views.
 
 ANNOUNCED → AT_DEPOT → ASSIGNED → OUT_FOR_DELIVERY → DELIVERED
-                          │              └─→ FAILED → AT_DEPOT (re-planned)
-                          └─→ AT_DEPOT (unassigned by a re-plan)
+                │         │              └─→ FAILED → AT_DEPOT (re-planned)
+                │         └─→ AT_DEPOT (unassigned by a re-plan)
+                └─→ CLOSED (admin: returned to sender, collected at the depot, lost; also
+                            from FAILED)
+
+D18: a parcel back at the depot after PARCEL_RETRY_LIMIT delivery attempts stays AT_DEPOT
+`on_hold` (not planned; admin alert and customer notification follow `ParcelHoldChanged`) until
+an admin releases it for one more attempt or closes it.
 
 Every state entered is recorded in the timeline and emitted as `ParcelStateChanged`.
 """
@@ -26,7 +32,12 @@ from app.modules.customers import service as customers_service
 from app.modules.fleet import access_codes, assignments
 from app.modules.fleet.assignments import Assignment
 from app.modules.parcels import repository as repo
-from app.modules.parcels.events import ParcelLinkedToCustomer, ParcelRemoved, ParcelStateChanged
+from app.modules.parcels.events import (
+    ParcelHoldChanged,
+    ParcelLinkedToCustomer,
+    ParcelRemoved,
+    ParcelStateChanged,
+)
 from app.modules.parcels.models import Parcel, ParcelEvent
 from app.modules.parcels.schemas import (
     AccessCodeOut,
@@ -36,6 +47,7 @@ from app.modules.parcels.schemas import (
     CustomerParcelDetailOut,
     CustomerParcelOut,
     DeliveryMethod,
+    ParcelCloseReason,
     ParcelState,
     ParcelSummaryOut,
     TimelineEntryOut,
@@ -46,10 +58,10 @@ PARCEL_FLOW = StateMachine[ParcelState](
     "parcel",
     {
         S.ANNOUNCED: frozenset({S.AT_DEPOT}),
-        S.AT_DEPOT: frozenset({S.ASSIGNED}),
+        S.AT_DEPOT: frozenset({S.ASSIGNED, S.CLOSED}),
         S.ASSIGNED: frozenset({S.OUT_FOR_DELIVERY, S.AT_DEPOT}),
         S.OUT_FOR_DELIVERY: frozenset({S.DELIVERED, S.FAILED}),
-        S.FAILED: frozenset({S.AT_DEPOT}),
+        S.FAILED: frozenset({S.AT_DEPOT, S.CLOSED}),
     },
 )
 
@@ -71,6 +83,7 @@ def _record(
             from_state=previous.value if previous else None,
             to_state=parcel.state.value,
             at=now,
+            attempts=parcel.attempts,
         ),
     )
 
@@ -157,14 +170,93 @@ def fail(session: AsyncSession, parcel: Parcel, note: str) -> None:
     _transition(session, parcel, ParcelState.FAILED, note)
 
 
-def return_to_depot(session: AsyncSession, parcel: Parcel) -> None:
-    """FAILED → AT_DEPOT (D18). The retry limit is enforced by planning (phase 6)."""
-    _transition(session, parcel, ParcelState.AT_DEPOT, "Back at the depot, will be re-planned")
+# Timeline notes are shown to the customer: fixed, plain texts.
+BACK_AT_DEPOT = "Back at the depot, will be re-planned"
+RELEASED = "Released by the campus staff for another delivery attempt"
+CLOSE_NOTES = {
+    ParcelCloseReason.returned_to_sender: "Returned to the sender",
+    ParcelCloseReason.collected_at_depot: "Collected at the campus depot",
+    ParcelCloseReason.lost: "Closed by the campus staff: it could not be delivered",
+}
+
+
+def _held_note(attempts: int) -> str:
+    tries = "attempt" if attempts == 1 else "attempts"
+    return f"Back at the depot; on hold after {attempts} delivery {tries}"
+
+
+def return_to_depot(session: AsyncSession, parcel: Parcel, note: str = BACK_AT_DEPOT) -> None:
+    """FAILED → AT_DEPOT. At the retry limit (D18) it is held there for an admin."""
+    if parcel.attempts >= get_settings().parcel_retry_limit:
+        _transition(session, parcel, ParcelState.AT_DEPOT, _held_note(parcel.attempts))
+        parcel.on_hold, parcel.held_at = True, clock.now()
+        outbox.add(
+            session,
+            ParcelHoldChanged(
+                parcel_id=parcel.id,
+                customer_id=parcel.customer_id,
+                on_hold=True,
+                attempts=parcel.attempts,
+            ),
+        )
+    else:
+        _transition(session, parcel, ParcelState.AT_DEPOT, note)
+
+
+def _note(session: AsyncSession, parcel: Parcel, note: str) -> None:
+    """A timeline entry without a state change (the current state is repeated)."""
+    session.add(ParcelEvent(parcel_id=parcel.id, state=parcel.state, at=clock.now(), note=note))
+
+
+async def release_hold(session: AsyncSession, parcel_id: uuid.UUID) -> Parcel:
+    """Admin: one more delivery attempt for a parcel held at the retry limit (D18). If that one
+    fails too, it is held again."""
+    parcel = await repo.lock(session, parcel_id)
+    if parcel is None:
+        raise _not_found()
+    if parcel.state is not ParcelState.AT_DEPOT or not parcel.on_hold:
+        raise AppError("parcel_not_on_hold", "Only a parcel held at the depot can be released", 409)
+    parcel.on_hold, parcel.held_at = False, None
+    _note(session, parcel, RELEASED)
+    outbox.add(
+        session,
+        ParcelHoldChanged(
+            parcel_id=parcel.id,
+            customer_id=parcel.customer_id,
+            on_hold=False,
+            attempts=parcel.attempts,
+        ),
+    )
+    return parcel
+
+
+async def close(session: AsyncSession, parcel_id: uuid.UUID, reason: ParcelCloseReason) -> Parcel:
+    """Admin: end a parcel at the depot (held or not) or a FAILED one (e.g. lost with its
+    robot) without a robot delivery. Never one that is planned or on a robot."""
+    parcel = await repo.lock(session, parcel_id)
+    if parcel is None:
+        raise _not_found()
+    if parcel.state not in (ParcelState.AT_DEPOT, ParcelState.FAILED):
+        raise AppError(
+            "parcel_not_closable",
+            "Only a parcel at the depot or a failed one can be closed",
+            409,
+            {"state": parcel.state.value},
+        )
+    _transition(session, parcel, ParcelState.CLOSED, CLOSE_NOTES[reason])
+    parcel.closed_reason = reason
+    parcel.on_hold, parcel.held_at = False, None
+    return parcel
 
 
 def is_plannable(parcel: Parcel) -> bool:
-    """Unlinked parcels (no customer for the recipient email) are never planned."""
-    return parcel.state is ParcelState.AT_DEPOT and parcel.customer_id is not None
+    """Unlinked parcels (no customer for the recipient email) are never planned, nor held
+    ones (D18)."""
+    return (
+        parcel.state is ParcelState.AT_DEPOT
+        and parcel.customer_id is not None
+        and not parcel.on_hold
+    )
 
 
 async def link_unmatched(session: AsyncSession, email: str, customer_id: uuid.UUID) -> int:
@@ -212,6 +304,9 @@ class ParcelBrief:
     state: ParcelState
     customer_id: uuid.UUID | None
     requires_locked: bool
+    attempts: int = 0
+    on_hold: bool = False
+    closed_reason: ParcelCloseReason | None = None
 
 
 async def brief(session: AsyncSession, parcel_id: uuid.UUID) -> ParcelBrief | None:
@@ -225,6 +320,9 @@ async def brief(session: AsyncSession, parcel_id: uuid.UUID) -> ParcelBrief | No
         state=parcel.state,
         customer_id=parcel.customer_id,
         requires_locked=parcel.requires_locked,
+        attempts=parcel.attempts,
+        on_hold=parcel.on_hold,
+        closed_reason=parcel.closed_reason,
     )
 
 
@@ -388,12 +486,12 @@ class PlannableParcel:
     arrived_at: datetime
 
 
-async def plannable(session: AsyncSession, retry_limit: int) -> list[PlannableParcel]:
-    """At the depot, linked to a customer, below the failed-attempt limit (D18)."""
+async def plannable(session: AsyncSession) -> list[PlannableParcel]:
+    """At the depot, linked to a customer, not held at the retry limit (D18)."""
     return [
         PlannableParcel(p.id, p.customer_id, p.requires_locked, p.weight_kg, p.arrived_at)
         for p in await repo.at_depot(session)
-        if p.customer_id is not None and p.attempts < retry_limit and p.arrived_at is not None
+        if p.customer_id is not None and not p.on_hold and p.arrived_at is not None
     ]
 
 
@@ -448,6 +546,8 @@ async def _admin_out(session: AsyncSession, parcels: Sequence[Parcel]) -> list[A
                 robot_name=a.robot_name if a else None,
                 mission_id=a.mission_id if a else None,
                 attempts=p.attempts,
+                on_hold=p.on_hold,
+                closed_reason=p.closed_reason,
                 arrived_at=p.arrived_at,
                 delivered_at=p.delivered_at,
                 updated_at=p.updated_at,
@@ -464,9 +564,12 @@ async def list_for_admin(
     customer_id: uuid.UUID | None = None,
     robot_id: uuid.UUID | None = None,
     requires_locked: bool | None = None,
+    on_hold: bool | None = None,
     q: str | None = None,
 ) -> Page[AdminParcelOut]:
     query = select(Parcel)
+    if on_hold is not None:
+        query = query.where(Parcel.on_hold.is_(on_hold))
     if states:
         query = query.where(Parcel.state.in_(states))
     if customer_id is not None:

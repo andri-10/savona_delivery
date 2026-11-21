@@ -96,6 +96,8 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | DELETE | `/admin/buildings/{building_id}` | Delete a building (409 while customers or parcels use it) | bearer | 204 | 401, 403, 404, 409, 422 | AD-2 |
 | GET | `/admin/parcels` | All parcels with location, method and robot | bearer | 200 | 401, 403, 422 | AD-1 |
 | GET | `/admin/parcels/{parcel_id}` | Parcel detail with timeline and delivery info | bearer | 200 | 401, 403, 404, 422 | AD-1 |
+| POST | `/admin/parcels/{parcel_id}/release` | Release a parcel held at the retry limit for one more delivery attempt | bearer | 200 | 401, 403, 404, 409, 422 | AD-1 |
+| POST | `/admin/parcels/{parcel_id}/close` | Close a parcel without a robot delivery (returned to sender, collected, lost) | bearer | 200 | 401, 403, 404, 409, 422 | AD-1 |
 | GET | `/admin/robots` | Fleet: status, battery, speed, position, mission | bearer | 200 | 401, 403, 422 | AD-4 |
 | GET | `/admin/robots/{robot_id}` | Robot detail: health flags, current mission and route | bearer | 200 | 401, 403, 404, 422 | AD-3, AD-4 |
 | GET | `/admin/robots/{robot_id}/telemetry` | Telemetry history for charts (default: last hour) | bearer | 200 | 401, 403, 404, 422 | AD-3, AD-4 |
@@ -141,7 +143,7 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | CU-3 | Customer is notified when the robot is about to depart | `GET /customer/notifications`<br>`POST /customer/notifications/{notification_id}/read`<br>`GET /customer/stream` |
 | CU-4 | Customer receives the access code for a closed compartment | `GET /customer/parcels/{parcel_id}/access-code`<br>`GET /customer/notifications` |
 | CU-5 | Customer enters/updates preferred delivery time windows | `GET /customer/time-windows`<br>`PUT /customer/time-windows` |
-| AD-1 | Parcel monitoring | `GET /admin/parcels`<br>`GET /admin/parcels/{parcel_id}`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/alerts`<br>`POST /admin/alerts/{alert_id}/acknowledge`<br>`POST /admin/alerts/{alert_id}/resolve`<br>`GET /admin/stream` |
+| AD-1 | Parcel monitoring | `GET /admin/parcels`<br>`GET /admin/parcels/{parcel_id}`<br>`POST /admin/parcels/{parcel_id}/release`<br>`POST /admin/parcels/{parcel_id}/close`<br>`GET /admin/missions/{mission_id}`<br>`GET /admin/alerts`<br>`POST /admin/alerts/{alert_id}/acknowledge`<br>`POST /admin/alerts/{alert_id}/resolve`<br>`GET /admin/stream` |
 | AD-2 | Customer monitoring | `GET /admin/customers`<br>`GET /admin/customers/{customer_id}`<br>`GET /admin/buildings`<br>`POST /admin/buildings`<br>`GET /admin/buildings/{building_id}`<br>`PATCH /admin/buildings/{building_id}`<br>`DELETE /admin/buildings/{building_id}` |
 | AD-3 | Energy (EMS) monitoring | `GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/charge`<br>`GET /admin/energy`<br>`PUT /admin/energy/settings` |
 | AD-4 | Fleet monitoring | `GET /admin/system`<br>`GET /admin/buildings`<br>`PATCH /admin/buildings/{building_id}`<br>`GET /admin/robots`<br>`GET /admin/robots/{robot_id}`<br>`GET /admin/robots/{robot_id}/telemetry`<br>`POST /admin/robots/{robot_id}/stop`<br>`POST /admin/robots/{robot_id}/charge`<br>`POST /admin/robots/{robot_id}/say`<br>`POST /admin/robots/{robot_id}/hold`<br>`POST /admin/robots/{robot_id}/release`<br>`GET /admin/missions`<br>`GET /admin/missions/{mission_id}`<br>`POST /admin/missions/{mission_id}/loaded`<br>`GET /admin/destinations`<br>`GET /admin/destinations/sync`<br>`POST /admin/destinations/sync`<br>`GET /config/map`<br>`GET /admin/alerts`<br>`GET /admin/stream` |
@@ -158,6 +160,8 @@ Phase 0.5: every route exists with its final shape but answers **501 `not_implem
 | GET | `/courier/van-arrivals/{arrival_id}` | Arrival detail page with parcel entry |
 | DELETE | `/courier/van-arrivals/{arrival_id}` | Courier can cancel an arrival announced by mistake |
 | DELETE | `/courier/van-arrivals/{arrival_id}/parcels/{parcel_id}` | Courier can correct a wrong parcel row before arrival |
+| POST | `/admin/parcels/{parcel_id}/release` | Retry limit actions (D18, P6) |
+| POST | `/admin/parcels/{parcel_id}/close` | Retry limit actions (D18, P6) |
 | POST | `/admin/robots/{robot_id}/say` | Admin say action from the feature list |
 | POST | `/admin/robots/{robot_id}/hold` | Out-of-service flag before planning re-sends robots |
 | POST | `/admin/robots/{robot_id}/release` | Out-of-service flag before planning re-sends robots |

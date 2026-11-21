@@ -68,7 +68,12 @@ from app.modules.notifications.schemas import (
     RobotUpdatedEvent,
 )
 from app.modules.parcels import service as parcels_service
-from app.modules.parcels.events import ParcelLinkedToCustomer, ParcelRemoved, ParcelStateChanged
+from app.modules.parcels.events import (
+    ParcelHoldChanged,
+    ParcelLinkedToCustomer,
+    ParcelRemoved,
+    ParcelStateChanged,
+)
 from app.modules.planning import views as planning_views
 from app.modules.planning.events import PlanningRunUpdated
 
@@ -129,7 +134,9 @@ async def _audience(session: AsyncSession, event: Any) -> tuple[bool, list[uuid.
             return True, []
         case PlanningRunUpdated():
             return True, []
-        case ParcelStateChanged() | ParcelLinkedToCustomer() | ParcelRemoved():
+        case (
+            ParcelStateChanged() | ParcelLinkedToCustomer() | ParcelRemoved() | ParcelHoldChanged()
+        ):
             return True, await _customer_users(session, event.customer_id)
         case NotificationCreated():
             return False, [event.user_id]
@@ -141,6 +148,7 @@ async def _audience(session: AsyncSession, event: Any) -> tuple[bool, list[uuid.
 @handles(
     ParcelStateChanged,
     ParcelLinkedToCustomer,
+    ParcelHoldChanged,
     ParcelRemoved,
     NotificationCreated,
     AdminAlertRaised,
@@ -182,7 +190,7 @@ class Viewer:
 async def render(session: AsyncSession, viewer: Viewer, event: Any) -> BaseModel | None:
     """The message for this viewer, or None (gone since, or not theirs)."""
     match event:
-        case ParcelStateChanged() | ParcelLinkedToCustomer():
+        case ParcelStateChanged() | ParcelLinkedToCustomer() | ParcelHoldChanged():
             if viewer.is_admin:
                 admin_view = await parcels_service.admin_snapshot(session, event.parcel_id)
                 return AdminParcelUpdatedEvent(parcel=admin_view) if admin_view else None
@@ -256,6 +264,7 @@ async def render(session: AsyncSession, viewer: Viewer, event: Any) -> BaseModel
 events.register_event_types(
     ParcelStateChanged,
     ParcelLinkedToCustomer,
+    ParcelHoldChanged,
     ParcelRemoved,
     NotificationCreated,
     AdminAlertRaised,

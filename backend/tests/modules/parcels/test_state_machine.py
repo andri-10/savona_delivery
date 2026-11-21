@@ -26,6 +26,8 @@ S = ParcelState
         (S.OUT_FOR_DELIVERY, S.DELIVERED),
         (S.OUT_FOR_DELIVERY, S.FAILED),
         (S.FAILED, S.AT_DEPOT),
+        (S.AT_DEPOT, S.CLOSED),  # admin: returned to sender, collected at the depot (P6)
+        (S.FAILED, S.CLOSED),  # admin: lost with its robot
     ],
 )
 def test_allowed_parcel_transitions(current: ParcelState, target: ParcelState) -> None:
@@ -42,6 +44,10 @@ def test_allowed_parcel_transitions(current: ParcelState, target: ParcelState) -
         (S.DELIVERED, S.AT_DEPOT),
         (S.DELIVERED, S.FAILED),
         (S.FAILED, S.DELIVERED),
+        (S.ASSIGNED, S.CLOSED),  # planned or on a robot: never closed
+        (S.OUT_FOR_DELIVERY, S.CLOSED),
+        (S.CLOSED, S.AT_DEPOT),
+        (S.DELIVERED, S.CLOSED),
     ],
 )
 def test_forbidden_parcel_transitions(current: ParcelState, target: ParcelState) -> None:
@@ -75,7 +81,9 @@ async def test_full_delivery_records_timeline_and_events(
     assert parcel.delivered_at is not None
     events = (
         await db_session.scalars(
-            select(OutboxEvent.payload).where(OutboxEvent.type == "ParcelStateChanged")
+            select(OutboxEvent.payload)
+            .where(OutboxEvent.type == "ParcelStateChanged")
+            .order_by(OutboxEvent.id)
         )
     ).all()
     assert [(e["from_state"], e["to_state"]) for e in events if e["parcel_id"] == str(parcel.id)][

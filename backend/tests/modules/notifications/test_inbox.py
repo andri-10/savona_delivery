@@ -186,11 +186,20 @@ async def test_failed_delivery_attempts_are_notified_each_time(
 
     await drain(dispatcher)
 
-    types = [n.type for n in await notifications_of(db_session, customer)]
-    assert types == ["parcel_at_depot", *["parcel_on_its_way", "parcel_failed"] * 2]
-    failed = (await notifications_of(db_session, customer))[1]
-    assert "TRK-FAIL" in failed.body
-    assert "Nobody at the door" not in failed.body  # internal notes stay internal
+    inbox = await notifications_of(db_session, customer)
+    types = [n.type for n in inbox]
+    # The second failure reaches the retry limit (D18): the parcel is held at the depot.
+    assert types == [
+        "parcel_at_depot",
+        *["parcel_on_its_way", "parcel_failed"] * 2,
+        "parcel_held",
+    ]
+    first_failure, last_failure = inbox[2], inbox[4]
+    assert "TRK-FAIL" in first_failure.body
+    assert "Nobody at the door" not in first_failure.body  # internal notes stay internal
+    assert "delivered again" in first_failure.body
+    assert "campus staff will decide" in last_failure.body
+    assert "2 times" in inbox[5].body
 
 
 async def test_customer_is_told_when_the_courier_removes_their_announced_parcel(

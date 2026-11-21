@@ -3131,6 +3131,24 @@
             }
           },
           {
+            "name": "on_hold",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "true: parcels held at the retry limit (D18)",
+              "title": "On Hold"
+            },
+            "description": "true: parcels held at the retry limit (D18)"
+          },
+          {
             "name": "q",
             "in": "query",
             "required": false,
@@ -3343,6 +3361,242 @@
         "x-requirements": [
           "AD-1"
         ]
+      }
+    },
+    "/api/v1/admin/parcels/{parcel_id}/release": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Release a parcel held at the retry limit for one more delivery attempt",
+        "description": "D18: a parcel back at the depot after `PARCEL_RETRY_LIMIT` attempts is held (`on_hold`). Releasing it lets planning take it again; if that attempt fails too, it is held again. 409 `parcel_not_on_hold` otherwise. Adds a timeline entry.",
+        "operationId": "admin_release_parcel",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "parcel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Parcel Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminParcelDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-1"
+        ],
+        "x-added": "Retry limit actions (D18, P6)"
+      }
+    },
+    "/api/v1/admin/parcels/{parcel_id}/close": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Close a parcel without a robot delivery (returned to sender, collected, lost)",
+        "description": "For a parcel AT_DEPOT (held or not) or FAILED (e.g. never came back with its robot) → CLOSED with the reason; the customer is told. 409 `parcel_not_closable` while it is announced, planned or on a robot, or already finished. Never moves a robot.",
+        "operationId": "admin_close_parcel",
+        "security": [
+          {
+            "AccessToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "parcel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Parcel Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParcelCloseIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminParcelDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Client error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but this role may not use the endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found (also returned for objects that belong to someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state of the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "AD-1"
+        ],
+        "x-added": "Retry limit actions (D18, P6)"
       }
     },
     "/api/v1/admin/robots": {
@@ -6954,6 +7208,22 @@
             "title": "Attempts",
             "description": "Delivery attempts so far (retry limit, D18)"
           },
+          "on_hold": {
+            "type": "boolean",
+            "title": "On Hold",
+            "description": "AT_DEPOT but not planned: it reached the retry limit (PARCEL_RETRY_LIMIT) and waits for an admin to release it or close it"
+          },
+          "closed_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParcelCloseReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when CLOSED"
+          },
           "arrived_at": {
             "anyOf": [
               {
@@ -7046,6 +7316,8 @@
           "robot_name",
           "mission_id",
           "attempts",
+          "on_hold",
+          "closed_reason",
           "arrived_at",
           "delivered_at",
           "updated_at",
@@ -7154,6 +7426,22 @@
             "title": "Attempts",
             "description": "Delivery attempts so far (retry limit, D18)"
           },
+          "on_hold": {
+            "type": "boolean",
+            "title": "On Hold",
+            "description": "AT_DEPOT but not planned: it reached the retry limit (PARCEL_RETRY_LIMIT) and waits for an admin to release it or close it"
+          },
+          "closed_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParcelCloseReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when CLOSED"
+          },
           "arrived_at": {
             "anyOf": [
               {
@@ -7198,6 +7486,8 @@
           "robot_name",
           "mission_id",
           "attempts",
+          "on_hold",
+          "closed_reason",
           "arrived_at",
           "delivered_at",
           "updated_at"
@@ -9309,7 +9599,9 @@
           "parcel_on_its_way",
           "robot_at_stop",
           "parcel_delivered",
-          "parcel_failed"
+          "parcel_failed",
+          "parcel_held",
+          "parcel_closed"
         ],
         "title": "NotificationType"
       },
@@ -9654,6 +9946,27 @@
         ],
         "title": "Page[VanArrivalOut]"
       },
+      "ParcelCloseIn": {
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/ParcelCloseReason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "ParcelCloseIn"
+      },
+      "ParcelCloseReason": {
+        "type": "string",
+        "enum": [
+          "returned_to_sender",
+          "collected_at_depot",
+          "lost"
+        ],
+        "title": "ParcelCloseReason"
+      },
       "ParcelIntakeIn": {
         "properties": {
           "parcels": {
@@ -9762,7 +10075,8 @@
           "ASSIGNED",
           "OUT_FOR_DELIVERY",
           "DELIVERED",
-          "FAILED"
+          "FAILED",
+          "CLOSED"
         ],
         "title": "ParcelState"
       },
@@ -10192,6 +10506,7 @@
           "ChargingCompleted",
           "TimeWindowUpdated",
           "ParcelsBackAtDepot",
+          "ParcelReleased",
           "RobotIdle",
           "Scheduled",
           "EnergySettingsChanged",

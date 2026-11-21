@@ -342,13 +342,14 @@ async def test_a_robot_that_does_not_answer_is_left_out(world: World) -> None:
 async def test_only_plannable_parcels_reach_the_planner(world: World) -> None:
     await world.robot("tr3-a")
     ok = await world.parcel("B1")
-    worn_out = await world.parcel("B2", attempts=2)  # D18 retry limit reached
+    worn_out = await world.parcel("B2", attempts=2, on_hold=True)  # D18 retry limit reached
+    released = await world.parcel("B3", attempts=2)  # an admin released it for one more try
     await world.trigger()
 
     run = await world.plan()
 
     ids = {p["id"] for p in run.request["parcels"]}
-    assert ok in ids and worn_out not in ids
+    assert ok in ids and released in ids and worn_out not in ids
 
 
 async def test_time_windows_are_sent_as_absolute_times_for_the_day(world: World) -> None:
