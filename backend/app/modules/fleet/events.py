@@ -181,6 +181,18 @@ class RobotError:
 
 
 @dataclass(frozen=True)
+class RobotRecovered:
+    """Online and healthy without a break for TELEMETRY_ALERT_CLEAR_SECONDS (once per
+    recovery): its robot_offline / robot_error alerts are resolved."""
+
+    robot_id: uuid.UUID
+    healthy_since: datetime
+
+    def aggregate_key(self) -> str:
+        return f"robot:{self.robot_id}"
+
+
+@dataclass(frozen=True)
 class BatteryLow:
     robot_id: uuid.UUID
     battery_pct: float

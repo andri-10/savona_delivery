@@ -141,6 +141,7 @@ async def _serve(dsn: str, lock_conn: asyncpg.Connection, stop: asyncio.Event) -
         if settings.loading_confirmation_required
         else None,
         stuck_s=settings.telemetry_mission_stuck_seconds,
+        alert_clear_s=settings.telemetry_alert_clear_seconds,
         ros=ros,
     )
     planner = get_planner()

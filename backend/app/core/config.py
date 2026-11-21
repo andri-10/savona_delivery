@@ -126,6 +126,9 @@ class Settings(BaseSettings):
     # Watchdog: a mission sent to a robot with no progress (claimed, started, a stop reached or
     # left) for this long raises an admin alert. Never a robot command.
     telemetry_mission_stuck_seconds: float = Field(default=900, ge=60)
+    # A robot online and healthy (neither OFFLINE nor ERROR) without a break for this long
+    # resolves its robot_offline / robot_error alerts (by the system). Any relapse restarts it.
+    telemetry_alert_clear_seconds: float = Field(default=60, ge=10)
     # rosbridge telemetry (subscribe only) next to /status polling: lan robots on
     # ROSBRIDGE_PORT, fake robots on their API port; never in cloud mode.
     rosbridge_enabled: bool = True

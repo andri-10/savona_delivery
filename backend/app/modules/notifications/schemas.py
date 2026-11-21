@@ -95,6 +95,11 @@ class AlertOut(BaseModel):
     last_at: datetime = Field(description="Last raised")
     acknowledged_at: datetime | None = None
     resolved_at: datetime | None = None
+    resolved_by: Literal["admin", "system"] | None = Field(
+        None,
+        description="`system`: resolved automatically (e.g. the robot is back online and "
+        "healthy, or the parcel was released/closed)",
+    )
 
 
 # SSE: the `event:` field equals `type`; `data:` is the whole JSON object below.

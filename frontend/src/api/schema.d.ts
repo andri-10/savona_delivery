@@ -1429,6 +1429,11 @@ export interface components {
             acknowledged_at?: string | null;
             /** Resolved At */
             resolved_at?: string | null;
+            /**
+             * Resolved By
+             * @description `system`: resolved automatically (e.g. the robot is back online and healthy, or the parcel was released/closed)
+             */
+            resolved_by?: ("admin" | "system") | null;
         };
         /**
          * AlertState

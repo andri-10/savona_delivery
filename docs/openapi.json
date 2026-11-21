@@ -8125,6 +8125,22 @@
               }
             ],
             "title": "Resolved At"
+          },
+          "resolved_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "admin",
+                  "system"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved By",
+            "description": "`system`: resolved automatically (e.g. the robot is back online and healthy, or the parcel was released/closed)"
           }
         },
         "type": "object",

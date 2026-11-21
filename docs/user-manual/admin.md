@@ -261,7 +261,9 @@ What you do:
 
 Some alerts resolve themselves: the retry-limit alert when you release or close the parcel, a
 parcel's alerts when it is closed, a robot's `mission_stuck` alert when you resolve its
-mission. `robot_offline` and `robot_error` stay until you resolve them.
+mission. A robot's `robot_offline` and `robot_error` alerts resolve themselves once it has been
+online and healthy for a minute without a break (`TELEMETRY_ALERT_CLEAR_SECONDS`); a robot that
+keeps dropping out keeps its alerts. Each alert shows who resolved it: `admin` or `system`.
 
 With **email notifications** on in your profile, you also get an email when an alert is
 raised or reopened (not for repeats of an alert that is still open). The email names the robot
